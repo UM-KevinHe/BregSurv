@@ -32,6 +32,7 @@ COVS = ["age", "bmi", "egfr", "hgb", "albumin", "dialysis_yrs", "donor_age", "co
 class _Fake:
     base_url = "http://localhost:1/v1"
     intent_out = None
+    covs_out = COVS + ["hla_mismatch_count"]      # what the scripted role reading lists
 
     class models:
         @staticmethod
@@ -50,7 +51,7 @@ class _Fake:
                            "time_evidence": "Follow-up is in followup_days", "event_column": "died",
                            "event_evidence": "died is 1 when the patient died", "event_value": "1",
                            "event_value_evidence": "died is 1", "stratum_column": None,
-                           "covariate_columns": COVS + ["hla_mismatch_count"]}
+                           "covariate_columns": list(_Fake.covs_out)}
                 elif name == "ask":
                     out = {"reasoning": "q", "question": ""}
                 elif name == "refusal":
@@ -91,18 +92,21 @@ def main() -> int:
     _Fake.intent_out = {"reasoning": "q", "intents": [
         {"kind": "edit_declaration", "evidence": "Leave that one out",
          "external_form": None, "out_of_scope_reason": None}]}
-    h2, _, s2, ui = app.chat_turn({"text": "Leave that one out; use the other eight."}, h1, s1, ui)
-    check(s2.result is not None, "the plain reply removes the column and the analysis runs",
+    # the reading of the reply still lists the missing name: the harness does not remove it by a
+    # rule on the reply's wording; the predictors are asked
+    h2, _, s2, ui2 = app.chat_turn({"text": "Leave that one out; use the other eight."}, h1, s1, ui)
+    check(s2.result is None and "predictors need to be confirmed" in str(h2[-1][1]),
+          "a reading that still lists the missing name is not corrected by rule: the predictors are asked",
           str(h2[-1][1])[:300])
-    if s2.result is not None:
-        cov = list(s2.result.declaration.covariates)
+    # the reading of the reply lists the eight columns the file has: the analysis runs
+    _Fake.covs_out = list(COVS)
+    h3, _, s3, ui3 = app.chat_turn({"text": "Leave that one out; use the other eight."}, h1, s1, ui)
+    check(s3.result is not None, "a reading of the reply without the missing column runs the analysis",
+          str(h3[-1][1])[:300])
+    if s3.result is not None:
+        cov = list(s3.result.declaration.covariates)
         check(cov == COVS, "the covariates are the eight the file has", str(cov))
-        check(any("hla_mismatch_count" in str(x) for x in (s2.result.declaration.notes or [])),
-              "the declaration says what became of the missing column")
-    print("\n== a reply without a drop word does not remove anything")
-    from bregsurv_agent.state import Session  # noqa: F401
-    check(app._drop_missing_reply("use albumin instead", s1, dict(s1.pending)) == {},
-          "only a reply that says to leave it out removes the column")
+    _Fake.covs_out = COVS + ["hla_mismatch_count"]
     print(f"\nRESULT: {passed}/{passed + failed} passed")
     return 0 if failed == 0 else 1
 

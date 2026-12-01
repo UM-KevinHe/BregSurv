@@ -50,11 +50,17 @@ for env, act, want in [("", "analysis_plan", True), ("", "next_step", True), (""
     check(f"A thinks({act!r}) under BREGSURV_THINKING={env!r} is {want}", boundary.thinks(act) is want)
 os.environ.pop("BREGSURV_THINKING", None)
 
-# B. decoding follows: a thinking act is sampled at 0.6/0.95, a reading act greedy, a writing act 0.7/0.8
+# B. decoding follows: thinking and reading acts are sampled at 0.6/0.95, a writing act at 0.7/0.8
 d = boundary.decoding_for("analysis_plan")
 check("B a thinking act decodes at 0.6 / 0.95 and says so", d["temperature"] == 0.6 and d["top_p"] == 0.95 and d["thinking"] is True)
+for _k in ("BREGSURV_READING_TEMPERATURE", "BREGSURV_READING_TOP_P", "BREGSURV_TEMPERATURE"):
+    os.environ.pop(_k, None)
 d = boundary.decoding_for("intent")
-check("B a reading act decodes greedily with thinking off", d["temperature"] == 0.0 and d["thinking"] is False)
+check("B a reading act decodes at 0.6 / 0.95 with thinking off", d["temperature"] == 0.6 and d["top_p"] == 0.95 and d["thinking"] is False)
+os.environ["BREGSURV_READING_TEMPERATURE"] = "0"; os.environ["BREGSURV_READING_TOP_P"] = "1"
+d = boundary.decoding_for("intent")
+check("B the reading settings can be set to greedy through the environment", d["temperature"] == 0.0 and d["top_p"] == 1.0)
+os.environ.pop("BREGSURV_READING_TEMPERATURE"); os.environ.pop("BREGSURV_READING_TOP_P")
 d = boundary.decoding_for("report_prose")
 check("B a writing act decodes at 0.7 / 0.8 with thinking off", d["temperature"] == 0.7 and d["thinking"] is False)
 

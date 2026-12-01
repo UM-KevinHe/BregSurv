@@ -40,6 +40,7 @@ POLICY_DIR = Path(__file__).resolve().parent / "policies"
 NAMES = ("intent", "role_extraction", "external_roles", "report_prose", "explain",
          "published_model", "ask", "plan_steps", "refusal",
          "analysis_plan", "next_step",          # V4: the planner's two acts
+         "method_request",                      # what the analyst fixed about the method, read before the plan
          "split_request",                       # V4: evaluation by repeated splits, on request
          "chat",                                # V4: conversation that is not an analysis request
          "figure_style")                        # V4: how a figure looks, at the analyst's request

@@ -52,7 +52,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import policy
+from . import policy, repairs
 
 FORMS = ("coefficients", "coefficients_with_covariance",
          "coefficients_with_baseline_hazard", "individual_level_data")
@@ -494,11 +494,13 @@ def check_assignment(tables: List[RawTable], raw: Dict[str, Any]
                                "message": f"column {cc!r} is headed as a hazard ratio; the model "
                                           f"called it {said!r}, the header decides"})
                 rec["coefficient_scale"] = "hazard_ratio"
+                repairs.fired("scale_from_header", said=said)
             elif head_log and said == "hazard_ratio":
                 issues.append({"code": "scale_from_header", "table": tname,
                                "message": f"column {cc!r} is headed as a coefficient on the log "
                                           f"scale; the model called it a hazard ratio, the header decides"})
                 rec["coefficient_scale"] = "log_hazard_ratio"
+                repairs.fired("scale_from_header", said=said)
             try:
                 vals = by_name[tname].frame[cc].dropna().astype(float)
                 if rec.get("coefficient_scale") == "hazard_ratio" and (vals <= 0).any():
@@ -515,11 +517,13 @@ def check_assignment(tables: List[RawTable], raw: Dict[str, Any]
                                "message": f"table {tname!r} is named as a covariance; the model called "
                                           f"it a precision, the name decides"})
                 rec["role"] = "covariance"
+                repairs.fired("matrix_role_from_name", taken="covariance")
             elif by_name_prec and not by_name_cov and rec["role"] != "precision":
                 issues.append({"code": "matrix_role_from_name", "table": tname,
                                "message": f"table {tname!r} is named as a precision; the model called "
                                           f"it a covariance, the name decides"})
                 rec["role"] = "precision"
+                repairs.fired("matrix_role_from_name", taken="precision")
         out.append(rec)
     for t in tables:                      # tables the model did not mention
         if t.name not in seen:
@@ -711,9 +715,11 @@ def _coefficients(t: RawTable, a: Dict[str, Any], reasons: List[Dict[str, Any]],
     head = str(cc).strip().lower()
     if head in _HR_HEADS and scale != "hazard_ratio":
         a["scale_overridden"] = f"assignment said {scale}; column is headed {cc!r}"
+        repairs.fired("scale_from_header", said=scale, where="coefficients")
         scale = "hazard_ratio"
     elif head in _COEF_HEADS and head not in ("value", "est", "estimate") and scale != "log_hazard_ratio":
         a["scale_overridden"] = f"assignment said {scale}; column is headed {cc!r}"
+        repairs.fired("scale_from_header", said=scale, where="coefficients")
         scale = "log_hazard_ratio"
     converted = None
     est = list(vals)
@@ -785,13 +791,6 @@ def _square(t: RawTable, a: Dict[str, Any], terms: Dict[str, float],
     df = t.frame
     nm = a.get("name_column")
     num_cols = [c for c in df.columns if c != nm]
-    if nm is None and len(df.columns) == len(df) + 1:
-        # the name column was not pointed at; the one text column is it
-        text = [c for c in df.columns
-                if not np.issubdtype(df[c].dtype, np.number)]
-        if len(text) == 1:
-            nm = text[0]
-            num_cols = [c for c in df.columns if c != nm]
     if len(num_cols) != len(df):
         reasons.append({"code": "matrix_not_square", "table": t.name,
                         "message": f"table {t.name!r}: {len(df)} rows against "
@@ -971,32 +970,8 @@ def canonicalise(tables: List[RawTable], assignment: List[Dict[str, Any]],
             tc = None
         set_like = any(str(c).lower() in _SET_HEADS for c in t.frame.columns)
         columns = [str(c) for c in t.frame.columns]
-        # 🔴 Another cohort's records in the SAME layout as the analyst's own
-        # file (e.g. another matched sample `set_id, cc_status, Z1..Z20`),
-        # whose outcome columns the reading could
-        # not name because their headers say nothing about their role. The
-        # release is read before any declaration exists; the line-up check at
-        # declaration requires the external outcome columns to carry the
-        # declaration's names anyway. So when the table holds at least 80 % of
-        # the cohort's columns (the rule `heuristic_assignment` already uses)
-        # and no event column was named, the outcome columns are left to the
-        # declaration: filled there by name, checked there, and disclosed.
-        same_layout = bool(cohort_columns) and (
-            sum(c in set(columns) for c in cohort_columns) >= 0.8 * len(cohort_columns))
-        if not ec and same_layout:
-            link = {"matched": [c for c in cohort_columns if c in columns],
-                    "unmatched": [c for c in cohort_columns if c not in columns]}
-            notes.append("the table carries your cohort's own columns; its follow-up "
-                         "time and event columns are taken from your declaration, "
-                         "by name")
-            return ExternalObject(
-                form="individual_level_data", scale="log_hazard_ratio", terms={},
-                provenance=provenance,
-                individual_data={"path": provenance.get("path"), "table": t.name,
-                                 "time_column": None if matched_design else tc,
-                                 "event_column": None, "event_value": None,
-                                 "columns": columns, "outcome_from_declaration": True},
-                linkage=link, notes=notes)
+        # the outcome columns of another cohort's records are the ones the reading
+        # names; a table whose event column was not named is refused, by name
         if not ec or (not tc and not (matched_design or set_like)):
             raise ExternalRefusal([{"code": "individual_roles_unnamed",
                                     "table": t.name,
@@ -1028,19 +1003,11 @@ def canonicalise(tables: List[RawTable], assignment: List[Dict[str, Any]],
                                                    "values are "
                                                    + ", ".join(levels[:6])}])
         elif str(ev) not in levels:
-            if levels == ["0", "1"]:
-                # the model named a value the column does not hold ("case",
-                # "yes"); on a 0/1 column the event is 1 by the same rule that
-                # applies when no value is named, and the note says what was
-                # named
-                notes.append(f"event value taken as 1 on a 0/1 column (the "
-                             f"reading named {str(ev)!r}, which does not occur)")
-                ev = "1"
-            else:
-                raise ExternalRefusal([{"code": "event_value_absent",
-                                        "table": t.name,
-                                        "message": f"table {t.name!r}: {ev!r} does "
-                                                   f"not occur in {ec!r}"}])
+            # a value the column does not hold is refused; it is not replaced by 1
+            raise ExternalRefusal([{"code": "event_value_absent",
+                                    "table": t.name,
+                                    "message": f"table {t.name!r}: {ev!r} does "
+                                               f"not occur in {ec!r}"}])
         columns = [str(c) for c in t.frame.columns]
         link = {}
         if cohort_columns:
@@ -1094,6 +1061,7 @@ def canonicalise(tables: List[RawTable], assignment: List[Dict[str, Any]],
             if actual and actual != claimed:
                 sq[0] = dict(sq[0], role=actual)
                 prov["matrix_role_overridden"] = f"the reading said {claimed}; the file shows {actual}"
+                repairs.fired("matrix_role_from_file", said=claimed, shows=actual)
                 notes.append(f"the matrix table was read as a {claimed}; it is a {actual} "
                              f"({'its diagonal equals the squared standard errors' if se else 'by its name'})")
             if sq[0]["role"] == "covariance":
@@ -1124,20 +1092,14 @@ def canonicalise(tables: List[RawTable], assignment: List[Dict[str, Any]],
         reasons.append({"code": "several_baseline_tables",
                         "message": "more than one baseline-hazard table"})
     elif bhs:
-        # a defective baseline hazard beside a sound
-        # coefficient table is set aside and said so; the coefficients are still
-        # usable. Without a coefficient table the defect remains a refusal.
+        # a defective baseline hazard is a refusal of the release, by its reason:
+        # the file is the analyst's to correct, or to send without that table
         br: List[Dict[str, Any]] = []
         bh = _baseline(by_name[bhs[0]["table"]], bhs[0], br)
-        if br and roles.get("coefficients"):
-            bh = None
-            prov["baseline_set_aside"] = [r.get("message") for r in br]
-            notes.append("the baseline hazard was set aside and is not used: "
-                         + "; ".join(str(r.get("message")) for r in br))
-        else:
-            reasons.extend(br)
-            prov["baseline_table"] = bhs[0]["table"]
+        reasons.extend(br)
+        prov["baseline_table"] = bhs[0]["table"]
     if indi:
+        repairs.fired("coefficients_over_records")
         notes.append("a table was read as another cohort's rows but a "
                      "coefficient table is present; the coefficients are used")
     if reasons:
@@ -1194,16 +1156,6 @@ def _fingerprint(path: str) -> Dict[str, Any]:
             "sha256": h.hexdigest()}
 
 
-def _names_a_table(raw: Any) -> bool:
-    """Does the model's assignment give any table a usable role?"""
-    items = raw.get("tables") if isinstance(raw, dict) else raw
-    for a in (items or []):
-        if isinstance(a, dict) and a.get("role") in ("coefficients", "individual_level_data",
-                                                      "covariance", "precision", "baseline_hazard"):
-            return True
-    return False
-
-
 def read_external(path: str, client=None, model: str = "",
                   cohort_columns: Optional[List[str]] = None,
                   run_r=None, cohort_outcome: Optional[Tuple[str, str]] = None) -> ExternalObject:
@@ -1224,37 +1176,13 @@ def read_external(path: str, client=None, model: str = "",
                       for t in tables]
     if client is not None:
         from . import boundary
-        try:
-            raw = assign_roles(client, model, tables)
-            prov["assigned_by"] = "model"
-            prov["assignment_reasoning"] = str(raw.get("reasoning") or "")[:1000]
-        except ValueError as exc:
-            # 🔴 The model's reading was not valid JSON (e.g. a stray
-            # `<tool_call>` token inside a string ended the output). The reading falls back to the
-            # model-free heuristic, which names only what the headers say and
-            # is checked like any assignment; the fallback and the failed call
-            # are recorded and the card says the file was read by rule.
-            raw = heuristic_assignment(tables, cohort_columns=cohort_columns,
-                                       cohort_outcome=cohort_outcome)
-            prov["assigned_by"] = "heuristic (fallback: the model's reading was not valid JSON)"
-            prov["model_error"] = str(exc)[:300]
+        # the model's reading is the reading: a call that fails, or one that names
+        # no usable table, ends in a refusal of the file (the caller reports it);
+        # the rule-based reading below is for the case with no model at all
+        raw = assign_roles(client, model, tables)
+        prov["assigned_by"] = "model"
+        prov["assignment_reasoning"] = str(raw.get("reasoning") or "")[:1000]
         prov["model_call"] = boundary.CALLS[-1] if boundary.CALLS else None
-        # 🔴 Another cohort's records the model did not recognise (on a
-        # matched case-control sample a model can name no table at all, so the
-        # upload would be refused and the analysis run without the records).
-        # Whether a table IS the cohort's layout is a
-        # fact of the headers -- at least 80 % of the cohort's columns -- that
-        # the rule states without judgement; when the model names nothing
-        # usable and the rule finds such a table, the rule's reading is taken
-        # and the card says so. The model's reading is kept on the record.
-        if cohort_columns and not _names_a_table(raw):
-            byrule = heuristic_assignment(tables, cohort_columns=cohort_columns,
-                                          cohort_outcome=cohort_outcome)
-            if any(a.get("role") == "individual_level_data" for a in (byrule.get("tables") or [])):
-                prov["model_assignment"] = raw
-                raw = byrule
-                prov["assigned_by"] = ("heuristic (the model named no usable table; "
-                                       "the table carries the cohort's own columns)")
     else:
         raw = heuristic_assignment(tables, cohort_columns=cohort_columns,
                                    cohort_outcome=cohort_outcome)

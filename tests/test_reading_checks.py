@@ -79,24 +79,15 @@ def main():
                             "covariates": "age, bmi", "time_zero": "yes"}, sources={})
     check(comp2.answers.get("event_value") == "1", "without a conflict the 0/1 rule still applies")
 
-    # the backing check end to end on the event value: the message labels ONE code
-    # the column holds as the event, so that code is taken (no question asked)
+    # the backing check end to end on the event value: the reading contradicts the coding
+    # the message states, so the value is asked; the harness does not pick the other code
     ext = {"time_column": "followup_days", "event_column": "alive", "event_value": "1",
            "covariate_columns": ["age", "bmi"]}
     backed, unbacked, how = B._backed_roles_checked(h009 + " Adjust for age and bmi.", prof, ext)
-    check(backed.get("event_value") == "0" and str(how.get("event_value", "")).startswith("quoted (")
-          and unbacked.get("event_value_corrected") == {"read": "1", "taken": "0"},
-          "the code the message labels as the event is taken over the reading's", str(how.get("event_value")))
-    L = B._labelled_event_code
-    check(L(h009, "alive", ["0", "1"]) == "0", "H009: 0 is the labelled event code")
-    h063 = ("train.csv. The outcome column is alive, coded 0 for death and 1 for alive at last "
-            "contact; follow-up is followup_days.")
-    check(L(h063, "alive", ["0", "1"]) == "0", "H063: 0 is the labelled event code")
-    check(L(h042, "event_flag", ["1", "2"]) is None, "a labelled code the column lacks: nothing taken")
-    check(L("died is 1 if it happened, 0 if not", "died", ["0", "1"]) == "1", "a plain 1 = event")
-    check(L("Follow-up is followup_days and died marks the event.", "died", ["0", "1"]) is None,
-          "no code written: nothing taken")
-    # a code the column does not hold is still asked
+    check(backed.get("event_value") is None and str(how.get("event_value", "")).startswith("ask:")
+          and unbacked.get("event_value") == "1" and "event_value_corrected" not in unbacked,
+          "a reading that contradicts the stated coding is asked, not replaced", str(how.get("event_value")))
+    # a code the column does not hold is asked as well
     prof12 = _prof(["time_to_event", "event_flag", "age"], {"event_flag": ["1", "2"]})
     ext12 = {"time_column": "time_to_event", "event_column": "event_flag", "event_value": "1",
              "covariate_columns": ["age"]}

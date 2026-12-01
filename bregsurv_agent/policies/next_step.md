@@ -23,4 +23,4 @@ Use `reasoning` to read the results as a statistician: which members are close t
 Every `reason` is shown to the analyst in the report, so write it in words and without numbers. A reason that contains a number is kept in the trace and left out of the report.
 
 ## What you must not do
-Do not refit a member with the settings it already has. Do not exceed the budget left. Do not change the likelihood row: members of another row cannot be compared with these. Do not try to choose the winner, and do not refine a member only because its loss is low: refine where the result shows the grid or the settings may have kept a member from doing better.
+Do not refit a member with the settings it already has. Only the members listed are inside what the analyst fixed about the method; nothing else can be added. Do not exceed the budget left. Do not change the likelihood row: members of another row cannot be compared with these. Do not try to choose the winner, and do not refine a member only because its loss is low: refine where the result shows the grid or the settings may have kept a member from doing better.

@@ -10,6 +10,8 @@ harness does the routing.
   declare_roles      the message names a column for at least one role
   edit_declaration   it changes a role declared earlier
   describe_external  it describes or points to external information
+  set_method         it states, changes or withdraws a requirement on how the model is fitted
+                     (a penalty, a way of borrowing); the analysis is run again under it
   evaluate_by_splits evaluate the methods on repeated random train/test splits (V4;
                      `splits.py`), alone or with a declaration
   restyle_figure     V4: change how a figure already drawn looks (colours, fonts, titles,
@@ -44,6 +46,7 @@ from . import boundary, policy
 
 KINDS = ("declare_roles", "edit_declaration", "describe_external",
          "select_external", "compare_runs", "multi_step",
+         "set_method",                              # a requirement on the method (penalty, way of borrowing)
          "evaluate_by_splits",                      # V4: evaluation by repeated splits
          "kaplan_meier",                            # V4: the analyst asks to see the KM curve
          "restyle_figure",                          # V4: change how a drawn figure looks (figures.py)
@@ -186,8 +189,13 @@ def _norm(s: str) -> str:
     return _WS.sub(" ", (s or "").strip().lower())
 
 
+_SPLIT_WORDS = re.compile(r"split|resampl|bootstrap|replicat|repeat|subsampl|\bfolds?\b|random|train[/ -]+test|"
+                          r"hold[- ]?out|\d+\s+times|box ?plots?")
+
+
 def validate(message: str, raw: Dict[str, Any],
-             result_present: Optional[bool] = None) -> List[Intent]:
+             result_present: Optional[bool] = None,
+             splits_asked: bool = False) -> List[Intent]:
     """Check the evidence against the message; never trust the model's typing
     of `out_of_scope` on words that are not there. Deterministic.
 
@@ -197,7 +205,14 @@ def validate(message: str, raw: Dict[str, Any],
     data and tell me what predicts survival" and "Can you plot the
     Kaplan-Meier curves" as `ask_about_result` with no result in the state.
     Such an intent is demoted to `other` (the harness then asks), and the
-    demotion is on the record as `demoted_from`."""
+    demotion is on the record as `demoted_from`.
+
+    An evaluation by repeated splits refits the whole analysis many times, so it
+    is started only when the message itself has a word about splits, resamples or
+    repetitions. Typed without one, it is demoted to `other` and the analyst is
+    asked which they want (app: `SPLITS_QUESTION`). `splits_asked` says that
+    question was put on the turn before: a reply that still has no such word is
+    then the answer "run it once", as the question said it would be."""
     msg = _norm(message)
     out: List[Intent] = []
     seen = set()
@@ -234,6 +249,11 @@ def validate(message: str, raw: Dict[str, Any],
             it.out_of_scope_reason = None
         elif kind == "ask_about_result" and result_present is False:
             it.demoted_from, it.kind = "ask_about_result", "other"
+        elif kind == "evaluate_by_splits" and not _SPLIT_WORDS.search(msg):
+            # the check: no word about splits in the message. Asked once; the reply to that
+            # question, if it still has no such word, is the analysis run once more
+            it.demoted_from = "evaluate_by_splits"
+            it.kind = "set_method" if splits_asked else "other"
         if it.kind in seen and it.kind != kind:
             continue
         seen.add(it.kind)
@@ -246,7 +266,7 @@ def validate(message: str, raw: Dict[str, Any],
 
 _ORDER = {k: i for i, k in enumerate((
     "multi_step", "describe_external", "select_external",
-    "declare_roles", "edit_declaration", "compare_runs", "evaluate_by_splits", "kaplan_meier",
+    "declare_roles", "edit_declaration", "set_method", "compare_runs", "evaluate_by_splits", "kaplan_meier",
     "restyle_figure", "evaluate_on_test",
     "ask_about_method", "ask_about_result", "out_of_scope", "other"))}
 

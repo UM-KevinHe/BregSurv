@@ -518,7 +518,10 @@ def _plan_for_hash(plan: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The plan without its reasons: what is fitted, not why."""
     if not plan:
         return None
-    out = {k: v for k, v in plan.items() if k not in ("reason", "members")}
+    out = {k: v for k, v in plan.items() if k not in ("reason", "members", "request")}
+    if plan.get("request"):
+        # what the analyst fixed about the method: the restriction enters the hash, their words do not
+        out["request"] = {k: v for k, v in plan["request"].items() if k != "evidence"}
     out["members"] = [{k: v for k, v in m.items() if k not in ("reason", "mask_evidence")}
                       for m in plan.get("members") or []]
     return out

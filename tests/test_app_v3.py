@@ -580,8 +580,8 @@ def main() -> int:
                                              "", write_prose=False, tz_known=True)
     check(candb is not None, "and the numbered reply runs the analysis without the model")
 
-    # ---- 7e. a message that names the file's columns declares roles, whatever M1 typed
-    hdr("7e. M1 misses declare_roles on a message that names columns: the rule adds it")
+    # ---- 7e. the typing of a message is the model's: the harness adds no intent of its own
+    hdr("7e. M1 misses declare_roles on a message that names columns: no intent is added")
     msg_m = ("Time is followup_days and died is 1 if the patient died. Please adjust for age, bmi "
              "and egfr, using the published coefficients from the registry.")
     _Fake.intent_out = {"reasoning": "q", "intents": [
@@ -592,11 +592,11 @@ def main() -> int:
     hm, sm, *_ = app.start_session()
     hm, _, sm, candm, *_ = app.submit_answer(msg_m, hm, sm, "http://localhost:1/v1", "fake", "",
                                              write_prose=False, tz_known=True)
-    check(candm is not None and sm.declaration is not None and sm.declaration.covariates == ["age", "bmi", "egfr"]
-          and any(a.get("route") == "declare_roles_by_rule" for a in sm.actions),
-          "the analysis runs and the added intent is logged as a rule", str([a for a in sm.actions if a.get("route") == "declare_roles_by_rule"])[:120])
-    # an out-of-scope ASIDE typed alone: the roles the
-    # message writes outside the refused span still declare; the aside is declined
+    check(candm is None and sm.declaration is None
+          and not any(a.get("route") == "declare_roles_by_rule" for a in sm.actions),
+          "a message typed as a description of external information alone is not analysed by a rule",
+          (hm[-1][1] or "")[:120])
+    # an out-of-scope ASIDE typed alone: the message is declined as typed; nothing is fitted
     msg_o = ("Time is followup_days and died is 1 if the patient died; adjust for age, bmi and "
              "egfr. Also, could you draw a Kaplan-Meier curve by site for the slides?")
     _Fake.intent_out = {"reasoning": "q", "intents": [
@@ -606,9 +606,8 @@ def main() -> int:
     ho, _, so, cando, *_ = app.submit_answer(msg_o, ho, so, "http://localhost:1/v1", "fake", "",
                                              write_prose=False, tz_known=True)
     texto = "\n".join(t for _, t in ho if t)
-    check(cando is not None and so.declaration is not None and so.declaration.covariates == ["age", "bmi", "egfr"]
-          and "draws no figures" in texto,
-          "the analysis runs and the aside is declined in the same reply",
+    check(cando is None and so.declaration is None and "draws no figures" in texto,
+          "a message typed as out of scope alone is declined, and no analysis is added by a rule",
           (ho[-1][1][:120] if cando is None else "ran"))
     # the out-of-scope request that IS the message: refused, nothing fitted
     _Fake.intent_out = {"reasoning": "q", "intents": [
@@ -744,11 +743,13 @@ def main() -> int:
         "reasoning": "q", "time_column": "followup_days", "event_column": "died",
         "event_value": "1", "covariate_columns": ["age", "bmi"]})
     hk, _, sk, ck, *_ = app.submit_answer(m4, hk, sk, url, "fake", "", write_prose=False, tz_known=True)
-    check(ck is not None and str(sk["declaration"].event_value) == "0"
-          and sk["declaration"].sources.get("event_value", "").startswith("quoted (")
-          and sk.questions == 0,
-          "a code the analyst labels as the event is used, with no question (H009/H063/H093)",
+    check(ck is None and "3)" in hk[-1][1] and sk.questions == 1,
+          "a reading that contradicts the coding the message states is asked, not replaced (H009/H063/H093)",
           f"{getattr(sk.get('declaration'), 'event_value', None)} q={sk.questions}")
+    hk, _, sk, ck, *_ = app.submit_answer("3) 0", hk, sk, url, "fake", "", write_prose=False, tz_known=True)
+    check(ck is not None and str(sk["declaration"].event_value) == "0",
+          "and the analyst's reply settles the value",
+          f"{getattr(sk.get('declaration'), 'event_value', None)}")
 
     hg, sg, *_ = app.start_session()
     m3 = "Follow-up is followup_days and the event column is dead (1 = death). Adjust for age and bmi."

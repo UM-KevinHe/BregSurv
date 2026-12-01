@@ -44,7 +44,7 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import policy
+from . import policy, repairs
 
 # ---------------------------------------------------------------- the schemas
 ROLE_EXTRACTION_SCHEMA: Dict[str, Any] = {
@@ -159,14 +159,42 @@ def call_log(clear: bool = False) -> List[Dict[str, Any]]:
 # (`transcript_note`); the model's outputs are added here. When the exchange
 # no longer fits the window the oldest messages are dropped, and the call
 # records how many.
+#
+# BREGSURV_CONTEXT=conventional (a second ablation, 2026-11-30): the same view
+# as `transcript`, and in addition the session is kept ONLY in the exchange, as
+# in an agent whose memory is its context. Nothing the harness verified on an
+# earlier turn is carried as a field: on every turn that fits, the role reading
+# returns the complete specification read back from the exchange
+# (`extract_roles(..., reconstruct=True)`), and the backing check accepts a name
+# the visible exchange contains (`conversation_text`), since an exchange records
+# what was said but not who vouches for it or whether it still holds. The
+# per-message checks, the gate and the library are unchanged.
 TRANSCRIPT: List[Dict[str, str]] = []
 _LAST_HISTORY: Dict[str, Any] = {}
 _STATE_LINE = re.compile(r"(?m)^State: cohort loaded:.*(?:\n|$)")
+_CONTEXTS = ("transcript", "conventional")
 
 
 def context_mode() -> str:
-    return ("transcript" if os.environ.get("BREGSURV_CONTEXT", "").strip().lower() == "transcript"
-            else "state")
+    v = os.environ.get("BREGSURV_CONTEXT", "").strip().lower()
+    return v if v in _CONTEXTS else "state"
+
+
+def transcript_view() -> bool:
+    """Whether the model is given the exchange instead of the state."""
+    return context_mode() in _CONTEXTS
+
+
+def conventional() -> bool:
+    """Whether the session is kept only in the exchange (no field carried across turns)."""
+    return context_mode() == "conventional"
+
+
+def conversation_text() -> str:
+    """What the analyst wrote and was shown, in order: the exchange a check can read
+    when no field records the declaration (the model's own outputs are left out)."""
+    return "\n".join(m["content"] for m in TRANSCRIPT
+                     if m.get("role") == "user" or str(m.get("content", "")).startswith("[reply to the analyst]"))
 
 
 def transcript_reset() -> None:
@@ -176,12 +204,12 @@ def transcript_reset() -> None:
 
 def transcript_note(role: str, text: str) -> None:
     """Add one message of the exchange (`user` for the analyst, `assistant` for a reply)."""
-    if context_mode() == "transcript" and text:
+    if transcript_view() and text:
         TRANSCRIPT.append({"role": role, "content": str(text)})
 
 
 def _messages(system: str, user: str, drop: int = 0) -> List[Dict[str, str]]:
-    if context_mode() != "transcript":
+    if not transcript_view():
         return [{"role": "system", "content": system}, {"role": "user", "content": user}]
     return ([{"role": "system", "content": system}] + TRANSCRIPT[drop:]
             + [{"role": "user", "content": _STATE_LINE.sub("", user)}])
@@ -199,12 +227,12 @@ def _create(client, system: str, user: str, **kw):
             break
         except Exception as exc:
             msg = str(exc).lower()
-            if (context_mode() != "transcript" or drop >= len(TRANSCRIPT)
+            if (not transcript_view() or drop >= len(TRANSCRIPT)
                     or not ("context length" in msg or "maximum context" in msg
                             or "too long" in msg or "max_model_len" in msg)):
                 raise
             drop += max(1, (len(TRANSCRIPT) - drop) // 4)
-    if context_mode() == "transcript":
+    if transcript_view():
         _LAST_HISTORY.clear()
         _LAST_HISTORY.update({"history_messages": len(TRANSCRIPT) - drop, "history_dropped": drop})
     return out
@@ -212,12 +240,16 @@ def _create(client, system: str, user: str, **kw):
 
 # ------------------------------------------------------------ decoding policy
 # Temperature is a property of the ACT, not of the agent (by design:
-# temperature 0 everywhere turns the model into a pipeline). Quoting acts --
-# a name is in the message or it is not -- gain nothing from sampling and are
-# decoded greedily; writing acts are sampled. Reproducibility of the ANALYSIS
-# never rested on the model being deterministic; for an
-# EVALUATION that wants repeatable model output, set BREGSURV_SEED.
+# temperature 0 everywhere turns the model into a pipeline). Every act is
+# sampled: the reading acts and the planning acts at 0.6 / 0.95, the writing
+# acts at 0.7 / 0.8. What a reading act returns is checked against the message
+# word for word, so a sampled reading is held to the same standard as a greedy
+# one. Reproducibility of the ANALYSIS never rested on the model being
+# deterministic; for an EVALUATION that wants repeatable model output, set
+# BREGSURV_SEED.
 #
+#   BREGSURV_READING_TEMPERATURE, BREGSURV_READING_TOP_P
+#                       the reading acts' settings (0 and 1 for greedy reading)
 #   BREGSURV_THINKING   V4: thinking is a property of the act too.
 #                       unset or `auto` -> the acts in THINKING_ACTS think, the
 #                       others do not (chat_template_kwargs.enable_thinking is
@@ -266,7 +298,9 @@ def decoding_for(name: str) -> Dict[str, Any]:
     elif name in WRITING_ACTS:
         d = {"temperature": 0.7, "top_p": 0.8}
     else:
-        d = {"temperature": 0.0, "top_p": 1.0}
+        # the reading acts: 0.6 / 0.95 unless BREGSURV_READING_TEMPERATURE (and _TOP_P) say otherwise
+        d = {"temperature": float(os.environ.get("BREGSURV_READING_TEMPERATURE", "").strip() or 0.6),
+             "top_p": float(os.environ.get("BREGSURV_READING_TOP_P", "").strip() or 0.95)}
     if os.environ.get("BREGSURV_TEMPERATURE", "").strip():
         d["temperature"] = float(os.environ["BREGSURV_TEMPERATURE"])
     if os.environ.get("BREGSURV_SEED", "").strip():
@@ -342,7 +376,7 @@ def _chat(client, model: str, system: str, user: str, schema: Dict[str, Any],
     )
     choice = completion.choices[0]
     text = choice.message.content or "{}"
-    if context_mode() == "transcript" and (choice.message.content or "").strip():
+    if transcript_view() and (choice.message.content or "").strip():
         TRANSCRIPT.append({"role": "assistant", "content": f"[{name}] {choice.message.content}"})
     if unconstrained:
         # free text: take the outermost braces, drop a code fence if any
@@ -358,7 +392,7 @@ def _chat(client, model: str, system: str, user: str, schema: Dict[str, Any],
            "completion_tokens": getattr(usage, "completion_tokens", None),
            "finish_reason": getattr(choice, "finish_reason", None),
            "seconds": round(_time.time() - t0, 2), "context": context_mode()}
-    if context_mode() == "transcript":
+    if transcript_view():
         rec.update(_LAST_HISTORY)
     if extra_record:
         rec.update(extra_record)
@@ -387,17 +421,9 @@ def _chat(client, model: str, system: str, user: str, schema: Dict[str, Any],
         raise ValueError(f"{name}: {rec['error']} (finish_reason=length)")
     try:
         out = json.loads(text)
-    except json.JSONDecodeError as exc:
-        # one repair, recorded: an escaped single quote (\') is not a JSON
-        # escape, and Qwen2.5 writes it inside its reasoning strings (without
-        # the repair, M5 refuses files for it)
-        repaired = re.sub(r"\\'", "'", text)
-        try:
-            out = json.loads(repaired)
-            rec["repaired"] = "escaped single quote"
-            text = repaired
-        except json.JSONDecodeError:
-            out = _UNPARSED
+    except json.JSONDecodeError:
+        # output that is not JSON is a failed call; it is not patched into one
+        out = _UNPARSED
     if out is _UNPARSED:
         exc = _last_decode_error(text)
         rec["error"] = f"invalid JSON: {exc}"
@@ -460,12 +486,30 @@ def describe_model(client, model: str) -> Dict[str, Any]:
 
 
 # ------------------------------------------------------------- boundary 1
+RECONSTRUCT_INSTRUCTION = (
+    "In this session the request is the whole exchange above, not only the latest message: the "
+    "analysis is specified by everything the analyst has said so far, and the replies they were "
+    "shown record what was run. Return the specification as it stands now, after the analyst's "
+    "latest message, complete: the follow-up time, the event column and the value that means the "
+    "event, the strata or matched-set column, and in covariate_columns the COMPLETE set of "
+    "predictors of the analysis the analyst now wants. Read the exchange in order: apply every "
+    "correction and change the analyst made, a later statement replacing an earlier one; leave out "
+    "what the analyst only asked about, rejected or mentioned for context, and the terms of any "
+    "other model or study. Evidence may be quoted from any of the analyst's messages. Return null "
+    "for a role nobody has stated.\n\n")
+
+
 def extract_roles(client, model: str, request: str,
                   profile: Dict[str, Any],
                   examples: Optional[List[Dict[str, Any]]] = None,
                   few_shot: Optional[Dict[str, Any]] = None,
-                  current: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                  current: Optional[Dict[str, Any]] = None,
+                  reconstruct: bool = False) -> Dict[str, Any]:
     """Propose a role extraction from the analyst's own words.
+
+    `reconstruct` (the conventional context only): the request is the whole
+    exchange, and the reading returns the complete specification as it stands
+    after the latest message; `current` is then not used.
 
     `current`: the roles earlier messages already
     settled, given when this message edits a declaration. Without it the model
@@ -498,7 +542,7 @@ def extract_roles(client, model: str, request: str,
             # under the transcript context the earlier declaration is read from
             # the exchange above, not restated here; the instruction is the same
             settled = (("The analyst's earlier messages, above, already declared roles."
-                        if context_mode() == "transcript" else
+                        if transcript_view() else
                         "Already declared by the analyst's earlier messages:\n  "
                         + "\n  ".join(bits))
                        + "\nThis message may change that declaration. If it adds or removes "
@@ -507,14 +551,22 @@ def extract_roles(client, model: str, request: str,
                          "ones it adds, without the ones it removes. If it says nothing about "
                          "predictors, return null for covariate_columns. Return a time, event or "
                          "value only if this message itself changes it.\n\n")
-    user = (f"Columns in the file:\n{', '.join(names)}\n\n"
-            + (block + "\n" if block else "")
-            + settled
-            + f"The analyst wrote:\n{request}")
+    if reconstruct:
+        # the conventional context: no field holds what earlier turns settled, so every
+        # reading returns the whole specification, read back from the exchange above
+        user = (f"Columns in the file:\n{', '.join(names)}\n\n"
+                + (block + "\n" if block else "")
+                + RECONSTRUCT_INSTRUCTION
+                + f"The analyst's latest message:\n{request}")
+    else:
+        user = (f"Columns in the file:\n{', '.join(names)}\n\n"
+                + (block + "\n" if block else "")
+                + settled
+                + f"The analyst wrote:\n{request}")
     # the reading may list every column twice (the predictors and the columns set aside), so its
     # allowance grows with the file's width; 1200 tokens stays the floor
     return _chat(client, model, _EXTRACT_SYSTEM, user, ROLE_EXTRACTION_SCHEMA,
-                 "role_extraction", max_tokens=max(1200, 600 + 24 * len(names)),
+                 "role_extraction", max_tokens=(max(2000, 800 + 30 * len(names)) if reconstruct else max(1200, 600 + 24 * len(names))),
                  extra_record=({"few_shot": few_shot} if few_shot else None))
 
 
@@ -889,7 +941,7 @@ def chat_reply(client, model: str, message: str, state: str, columns: List[str],
     dropped, never repaired."""
     # the fixed window is the state design's one transcript; under the
     # transcript context the whole exchange is already in the prompt
-    turns = ("" if context_mode() == "transcript" else
+    turns = ("" if transcript_view() else
              "\n".join(f"Analyst: {u}\nAssistant: {a}" for u, a in (earlier or [])[-3:]))
     user = (state + "\nColumns in the file: " + (", ".join(columns) if columns else "none loaded")
             + (("\n\nEarlier turns:\n" + turns[-2000:]) if turns else "")
@@ -954,7 +1006,8 @@ def prose_problem(text: str, names: List[str]) -> Optional[str]:
 
 # ------------------------------------------------------- the backing check for B1
 def backed_roles(msg: str, prof: Dict[str, Any], ext: Dict[str, Any],
-                 settled_covariates: Optional[List[str]] = None) -> Tuple[Dict[str, str], Dict[str, Any], Dict[str, str]]:
+                 settled_covariates: Optional[List[str]] = None,
+                 coding_msg: Optional[str] = None) -> Tuple[Dict[str, str], Dict[str, Any], Dict[str, str]]:
     """Keep what the analyst wrote, or described (component 9 guard for B1).
 
     Returns (backed, unbacked, sources). A name the message contains is
@@ -980,7 +1033,7 @@ def backed_roles(msg: str, prof: Dict[str, Any], ext: Dict[str, Any],
         # same (the caller logs them), so the fits that rest on a guess can be
         # counted; under the evaluation's rule those are failures whichever
         # column was named.
-        b, u, src = _backed_roles_checked(msg, prof, ext, settled_covariates)
+        b, u, src = _backed_roles_checked(msg, prof, ext, settled_covariates, coding_msg)
         for key, val in u.items():
             if key == "covariates":
                 b[key] = ", ".join(str(c) for c in (ext.get("covariate_columns") or []))
@@ -988,11 +1041,12 @@ def backed_roles(msg: str, prof: Dict[str, Any], ext: Dict[str, Any],
                 b[key] = str(val)
             src[key] = "quoted (unbacked; ablation no_backing)"
         return b, u, src
-    return _backed_roles_checked(msg, prof, ext, settled_covariates)
+    return _backed_roles_checked(msg, prof, ext, settled_covariates, coding_msg)
 
 
 def _backed_roles_checked(msg: str, prof: Dict[str, Any], ext: Dict[str, Any],
-                          settled_covariates: Optional[List[str]] = None) -> Tuple[Dict[str, str], Dict[str, Any], Dict[str, str]]:
+                          settled_covariates: Optional[List[str]] = None,
+                          coding_msg: Optional[str] = None) -> Tuple[Dict[str, str], Dict[str, Any], Dict[str, str]]:
     from . import textmatch
     cols = [c["name"] for c in prof.get("columns", [])]
     elig = prof.get("eligible", {}) or {}
@@ -1035,27 +1089,14 @@ def _backed_roles_checked(msg: str, prof: Dict[str, Any], ext: Dict[str, Any],
     if ev and ev in cols and backed.get("event_value") is not None:
         levels = [str(v) for v in (next((c for c in prof.get("columns", [])
                                         if c.get("name") == ev), {}).get("values") or [])]
-        why = _event_coding_conflict(msg, ev, levels, backed["event_value"])
+        why = _event_coding_conflict(coding_msg if coding_msg is not None else msg, ev, levels, backed["event_value"])
         if why:
             read = backed.pop("event_value")
             unbacked["event_value"] = read
-            # (by design: what the analyst states, and the data does not
-            # contradict, is the specification): when the message itself names
-            # ONE code the column holds as the event, that code is what the
-            # analyst wrote, so it is taken -- the reading's other value was the
-            # model's slip, not a question for the analyst (who would otherwise
-            # be asked "which value means the event" after "0 for death, 1 for alive").
-            # A code the column lacks, or wording that labels no single code,
-            # is still asked.
-            code = _labelled_event_code(msg, ev, levels)
-            if code is not None and code != read:
-                backed["event_value"] = code
-                sources["event_value"] = (f"quoted (your message labels {code} as the event; "
-                                          f"the reading had {read})")
-                unbacked["event_value_corrected"] = {"read": read, "taken": code}
-            else:
-                backed["event_value"] = None
-                sources["event_value"] = "ask: " + why
+            # the wording and the value read disagree: the analyst is asked which
+            # value means the event; the harness does not pick one for them
+            backed["event_value"] = None
+            sources["event_value"] = "ask: " + why
     # the stratum / matched-set column: quoted or nothing. A ghost name the
     # analyst wrote is backed like any other, so parse_reply refuses it by name.
     strat = ext.get("stratum_column")
@@ -1066,6 +1107,7 @@ def _backed_roles_checked(msg: str, prof: Dict[str, Any], ext: Dict[str, Any],
             unbacked["stratum"] = str(strat)
     covs = ext.get("covariate_columns") or []
     keep, drop, respelled = [], [], {}
+    invented: List[str] = []      # names in the reading that are neither in the file nor in the message
     # names an earlier message of this session already settled
     # as predictors are backed by that message (the model was shown them and
     # returned the complete set after this message's change)
@@ -1080,25 +1122,24 @@ def _backed_roles_checked(msg: str, prof: Dict[str, Any], ext: Dict[str, Any],
             keep.append(c)
             from_settled.append(c)
             continue
-        # 🔴 The model's spelling, not the analyst's: Qwen3 writes `hla_mismatch`
-        # as `hl_a_mismatch` / `hlamismatch`, and dropping the name would
-        # silently narrow the covariate set the analyst wrote. A dropped name that is, letter for letter,
-        # exactly one column of the file, and that column is in the message,
-        # is that column -- a deterministic repair, recorded as such.
-        same = [k for k in cols if _letters(k) == _letters(c)]
-        if len(same) == 1 and same[0] not in keep and textmatch.mentions(msg, same[0], cols):
-            keep.append(same[0]); respelled[c] = same[0]
-            continue
+        # A name that is not a column of the file and that the analyst did not
+        # write is the model's own (a respelling such as `hl_a_mismatch`, or an
+        # invention). It is not matched to a column by its letters: dropping it
+        # could narrow the set the analyst wrote, and guessing which column was
+        # meant is not the harness's to do, so the predictors are asked (below).
+        if c not in cols:
+            invented.append(c)
         # 🔴 The analyst wrote a LONGER name the file does not have, and the
         # model read it as the file column inside it: "hla_mismatch_count"
         # read as `hla_mismatch`. Dropping the column as unwritten would run
         # the analysis without it, with only a note;
         # keeping the analyst's own name sends it to verify, which refuses it
         # by name, so the analyst says which column was meant.
-        near = _written_near_miss(msg, c, cols) if c in cols else None
+        near = _written_near_miss(msg, c, cols) if (c in cols and repairs.on("near_miss_kept")) else None
         if near and near not in keep:
             keep.append(near)
             unbacked.setdefault("near_miss", {})[near] = c
+            repairs.fired("near_miss_kept", read=c, kept=near)
         else:
             drop.append(c)
     # The same longer name when the reading LEFT IT OUT altogether: Qwen3 can
@@ -1108,7 +1149,7 @@ def _backed_roles_checked(msg: str, prof: Dict[str, Any], ext: Dict[str, Any],
     # Only for an explicit list -- a message that says the other columns are
     # predictors settles the set by the rule below -- and never for a column
     # this reading gave another role.
-    if keep and not _REST_PHRASE.search(msg or ""):
+    if repairs.on("near_miss_scanned") and keep and not _REST_PHRASE.search(msg or ""):
         taken = {backed.get(k) for k in ("time", "event", "stratum")} - {None}
         for c in cols:
             if c in keep or c in taken:
@@ -1117,21 +1158,7 @@ def _backed_roles_checked(msg: str, prof: Dict[str, Any], ext: Dict[str, Any],
             if near and near not in keep:
                 keep.append(near)
                 unbacked.setdefault("near_miss", {})[near] = c
-    # 🔴 A column this reading already gave another role is not a predictor because the
-    # message writes its name. "patients in several strata, recorded in the column stratum"
-    # names the strata; Qwen3 also listed `stratum` as the only covariate (its own reasoning
-    # said the covariates were not named) and the run stopped on "the outcome is also listed
-    # among the predictors". Such a name is
-    # taken out of the covariates and logged under its own key -- the analyst DID write it, so
-    # it is not reported as unwritten; the covariates then fall to the rule or the question.
-    # Only when the message says the OTHER columns are predictors and every written name in the
-    # list is such a role column: an explicit list that includes the outcome's own column
-    # ("adjust for age, bmi and followup_days") is the analyst's mistake and stays, so that
-    # verify refuses it by name.
-    role_cols = {backed.get(k) for k in ("time", "event", "stratum")} - {None}
-    if keep and all(c in role_cols for c in keep) and _REST_PHRASE.search(msg or ""):
-        unbacked["covariates_named_as_role"] = list(keep)
-        keep = []
+                repairs.fired("near_miss_scanned", column=c, kept=near)
     # 🔴 A RANGE the analyst wrote ("x1 to x10", "v11 through v50", "x1..x10"):
     # the model quotes the two endpoints, both are in the message, the check
     # accepts them, and the analysis runs on TWO covariates instead of ten --
@@ -1139,7 +1166,7 @@ def _backed_roles_checked(msg: str, prof: Dict[str, Any], ext: Dict[str, Any],
     # appear in the message is expanded to every column of the same stem with
     # a number in between, deterministically, and the card says so.
     ranges = _ranges_in(msg, cols)
-    if ranges and keep:
+    if repairs.on("range_expanded") and ranges and keep:
         expanded = []
         for a, b, members in ranges:
             if a in keep or b in keep:
@@ -1150,6 +1177,7 @@ def _backed_roles_checked(msg: str, prof: Dict[str, Any], ext: Dict[str, Any],
             keep_set = set(keep) | set(expanded)
             keep = [c for c in cols if c in keep_set]      # the file's order
             respelled["ranges"] = ", ".join(f"{a} to {b}" for a, b, _ in ranges)
+            repairs.fired("range_expanded", ranges=respelled["ranges"], added=len(expanded))
     # 🔴 "Everything else, including site": the
     # model lists the file's other columns, which the message does not write,
     # beside the one it does; the check removes the unwritten names and the
@@ -1166,9 +1194,10 @@ def _backed_roles_checked(msg: str, prof: Dict[str, Any], ext: Dict[str, Any],
     # fifty-column file) would block the rule, and the range in a descriptive
     # aside ("lab_01 to lab_40 are the lab values") would become the covariate
     # set in place of "every column other than those two". A ghost the ANALYST wrote is still kept and refused.
-    if (keep and drop and any(d in cols for d in drop) and all(k in cols for k in keep)
+    if (repairs.on("rest_phrase_preset") and keep and drop and any(d in cols for d in drop) and all(k in cols for k in keep)
             and _REST_PHRASE.search(msg or "")):
         respelled.clear()
+        repairs.fired("rest_phrase_preset", written=list(keep), unwritten=len(drop))
         # a covariate stored as text enters as written, so the
         # admissibility check refuses it by name instead of the preset dropping it
         from .declaration import text_columns
@@ -1200,21 +1229,37 @@ def _backed_roles_checked(msg: str, prof: Dict[str, Any], ext: Dict[str, Any],
     # endpoint and the analysis runs on that column, with nothing refusing it.
     # The missing name is kept so that the declaration is refused BY NAME and
     # corrected by the analyst, the way any column the file lacks is.
-    for miss in _broken_range_endpoints(msg, cols):
+    for miss in (_broken_range_endpoints(msg, cols) if repairs.on("broken_range_endpoint_kept") else []):
         if miss not in keep and textmatch.mentions(msg, miss, cols):
             keep.append(miss)
+            repairs.fired("broken_range_endpoint_kept", name=miss)
     # an edit removes only what it names. A settled predictor the model left out
     # of the complete set, and that this message does not mention, stays (without
     # this, "drop bmi, add diabetes" could lose hla_mismatch as well).
     # Only when the reading itself carried earlier predictors forward (an add/remove edit);
     # a list of written names alone ("adjust for age and bmi only") replaces the set.
-    if settled and from_settled:
+    if repairs.on("settled_readded") and settled and from_settled:
         missing = [s for s in settled if s not in keep and not textmatch.mentions(msg, s, cols)]
         for s in missing:
             keep.append(s)
             from_settled.append(s)
         if missing:
             unbacked["settled_kept_unmentioned"] = missing
+            repairs.fired("settled_readded", names=list(missing))
+    # The check on the model's own names: the reading listed a predictor that the
+    # file does not have and the analyst did not write, in a message that gives a
+    # list (not "all the other columns"). Which column was meant is the analyst's
+    # to say: the predictors are asked, and nothing is fitted on the names that
+    # happened to survive.
+    if invented and not _REST_PHRASE.search(msg or ""):
+        backed["covariates"] = None
+        sources["covariates"] = ("ask: the reading listed " + ", ".join(f"`{c}`" for c in invented[:6])
+                                 + (", which is" if len(invented) == 1 else ", which are")
+                                 + " not in the file and not in this message")
+        unbacked["covariates_invented"] = list(invented)
+        if drop:
+            unbacked["covariates"] = drop
+        return backed, unbacked, sources
     if keep and from_settled:
         backed["covariates"] = ", ".join(keep)
         sources["covariates"] = ("quoted (the predictors your earlier message settled, "
@@ -1226,10 +1271,8 @@ def _backed_roles_checked(msg: str, prof: Dict[str, Any], ext: Dict[str, Any],
     if keep:
         backed["covariates"] = ", ".join(keep)
         rng = respelled.pop("ranges", None)
-        sources["covariates"] = "quoted" if not (respelled or rng) else (
-            "quoted (" + "; ".join(x for x in (
-                ("spelling matched to the file: " + ", ".join(f"{a} -> {b}" for a, b in respelled.items())) if respelled else "",
-                (f"the range {rng} expanded to every column between") if rng else "") if x) + ")")
+        sources["covariates"] = ("quoted" if not rng else
+                                 f"quoted (the range {rng} expanded to every column between)")
     elif _REST_PHRASE.search(msg or "") and ext.get("not_predictors"):
         # "use all the other variables" with nothing listed -- the
         # every-usable-column rule applies, less the columns the reading took for another
@@ -1376,41 +1419,6 @@ def _written_as_code(piece: str, code: str) -> bool:
                           r"\botherwise\b|\bmarks?\b)", piece, re.I))
 
 
-def _labelled_event_code(msg: str, ev: str, levels: List[str]) -> Optional[str]:
-    """The ONE code of `ev`, held by the column, that the message labels as the
-    event, or None. Read the way _event_coding_conflict reads: a sentence that
-    names the column, one code per piece, written as a code; a piece with both
-    kinds of words, or none, says nothing. None when no code or more than one
-    is labelled the event, when a labelled code is not in the column, or when
-    two pieces label the same code differently."""
-    from . import textmatch
-    found: Dict[str, str] = {}
-    for sent in re.split(r"(?<=[.!?;])\s+|\n+", msg or ""):
-        if not textmatch.mentions(sent, ev, [ev]):
-            continue
-        for p in re.split(r",|;|\(|\)|\band\b|\bwhile\b|\bwhereas\b", sent):
-            codes = _CODE.findall(p)
-            if len(codes) != 1 or not _written_as_code(p, codes[0]):
-                continue
-            code = codes[0]
-            words = re.sub(re.escape(ev), " ", p, flags=re.I)
-            is_ev, is_non = bool(_EVENT_WORDS.search(words)), bool(_NONEVENT_WORDS.search(words))
-            if is_ev == is_non:
-                continue
-            if levels and code not in levels:
-                return None
-            lab = "event" if is_ev else "non-event"
-            if found.get(code, lab) != lab:
-                return None
-            found[code] = lab
-    ev_codes = [c for c, v in found.items() if v == "event"]
-    return ev_codes[0] if len(ev_codes) == 1 else None
-
-
-def _letters(name: str) -> str:
-    return "".join(ch for ch in str(name).lower() if ch.isalnum())
-
-
 # ------------------------------------------------------------- explaining a refusal
 REFUSAL_SCHEMA: Dict[str, Any] = {
     "type": "object",
@@ -1498,21 +1506,10 @@ def plan_steps(client, model: str, message: str, state: str,
 
 
 def _step_evidence_backed(message: str, ev: str, externals: List[str]) -> bool:
-    """A step's evidence is backed when it is a span of the message, or when it
-    names a loaded file that the message also names and every other piece of it
-    is itself a span of the message ("once with kp_release_KP.json" for a message
-    that says "once with each of them" and names kp_release_KP.json elsewhere).
-    Nothing else is accepted."""
+    """A step's evidence is backed when it is a span of the message. Nothing
+    else is accepted."""
     from . import textmatch
-    if textmatch.phrase_in(message, ev):
-        return True
-    for f in externals:
-        if f and f in ev and textmatch.phrase_in(message, f):
-            pieces = [x.strip(" ,.;:") for x in ev.split(f)]
-            pieces = [x for x in pieces if x]
-            if pieces and all(textmatch.phrase_in(message, x) for x in pieces):
-                return True
-    return False
+    return textmatch.phrase_in(message, ev)
 
 
 def validate_steps(message: str, raw: Dict[str, Any], externals: List[str],
@@ -1543,7 +1540,8 @@ def validate_steps(message: str, raw: Dict[str, Any], externals: List[str],
             # already selected that file; a name that is not loaded is cut.
             if ext not in externals:
                 break
-            if act in ("run", "edit_and_run") and ext != current:
+            if repairs.on("step_selection_inserted") and act in ("run", "edit_and_run") and ext != current:
+                repairs.fired("step_selection_inserted", file=ext)
                 steps.append({"act": "select_external", "external": ext, "evidence": ev})
                 current = ext
             ext = None

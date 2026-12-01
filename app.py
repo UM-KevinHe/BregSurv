@@ -95,7 +95,7 @@ _gc_utils._json_schema_to_python_type = _safe_json_to_pytype
 import gradio as gr  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from bregsurv_agent import ablation, actions, analyst, boundary, external, fewshot, figures, guards, intent, knowledge, memory, pipeline, sessions, textmatch  # noqa: E402
+from bregsurv_agent import ablation, actions, analyst, boundary, external, fewshot, figures, guards, intent, knowledge, memory, pipeline, repairs, sessions, textmatch  # noqa: E402
 from bregsurv_agent.state import Phase, Session  # noqa: E402
 from bregsurv_agent.declaration import (  # noqa: E402
     DeclarationError, complete, from_dictionary, parse_reply, render_question,
@@ -683,6 +683,57 @@ def _current_roles(decl, pending=None) -> Optional[Dict[str, Any]]:
             "covariates": list(decl.covariates or [])}
 
 
+def _reconstruct(client, model, msg, session, prof):
+    """The conventional context (BREGSURV_CONTEXT=conventional, an ablation): no field
+    carries what earlier turns settled, so the role reading returns the whole
+    specification read back from the exchange, and the backing check accepts a name
+    the visible exchange contains. The wording of the event coding is still checked
+    against the current message. Returns (given, sources, session, notes)."""
+    _step("Reading the analysis back from the conversation")
+    ext = boundary.extract_roles(client, model, msg, prof, *boundary.examples_for(msg, prof),
+                                 reconstruct=True)
+    session = _take_calls(session)
+    backed, unbacked, how = _backed_roles(boundary.conversation_text() or msg, prof, ext, None,
+                                          coding_msg=msg)
+    given: Dict[str, str] = {}
+    sources: Dict[str, str] = {}
+    notes: List[str] = []
+    # a name backed by the exchange but not written by the analyst (an earlier reply listed it, as the
+    # report lists "every other column") is labelled as read back from the exchange, the counterpart of
+    # the state context's "quoted (the predictors your earlier message settled ...)"; a bare "quoted"
+    # promises the analyst wrote it, which the audit (guards.audit, invariant 2) checks
+    from bregsurv_agent import guards as _guards, textmatch as _tm
+    own = _guards.analyst_text(session)
+    cols = [c["name"] for c in (prof or {}).get("columns", [])]
+    for key, val in backed.items():
+        src = how[key]
+        if src == "quoted" and val:
+            names = [n.strip() for n in str(val).split(",")] if key == "covariates" else [str(val)]
+            ok = all((_tm.value_mentioned(own, n) if key == "event_value" else _tm.mentions(own, n, cols))
+                     for n in names)
+            if not ok:
+                src = "quoted (read back from the conversation, including the replies you were shown)"
+        given[key], sources[key] = val, src
+    if str(how.get("event_value") or "").startswith("ask:"):
+        notes.append("Before fitting, the value that means the event needs to be confirmed: "
+                     + how["event_value"][len("ask: "):] + ".")
+    if str(how.get("covariates") or "").startswith("ask:"):
+        notes.append("Before fitting, the predictors need to be confirmed: "
+                     + how["covariates"][len("ask: "):] + ".")
+    if unbacked:
+        session = _log_action(session, route="unbacked_names", dropped=unbacked)
+        note = _unbacked_note(unbacked, prof)
+        if (note and not re.match(r"^\s*[AB](\s|$)", str(given.get("covariates") or ""))
+                and not str(how.get("covariates") or "").startswith("inferred")):
+            notes.append(note)
+    session = _log_action(session, route="reconstruct_from_exchange",
+                          read={k: ext.get(k) for k in ("time_column", "event_column", "event_value",
+                                                        "stratum_column", "covariate_columns",
+                                                        "not_predictors")},
+                          given=dict(given))
+    return given, sources, session, notes
+
+
 def _settled_covs(decl, pending=None) -> Optional[List[str]]:
     if decl is None:
         return _pending_cov_list((pending or {}).get("covariates"))
@@ -722,25 +773,6 @@ def _missing_columns(session: Session) -> List[str]:
     return out
 
 
-# A column the analyst named is not in the file and the run stopped on it; a
-# reply such as "leave it out" removes that column from the covariates the
-# reading settled and nothing else (without it the plain reply re-asked the
-# same question, because only a numbered list could remove the name).
-_DROP_WORDS = re.compile(r"\b(leave (it|that|this|them|those)( one| column)?s? out|leave out|drop (it|that|this|them)|"
-                         r"remove (it|that|this|them)|without (it|that|them)|skip (it|that|them)|"
-                         r"ignore (it|that|them)|not needed|don'?t (need|use) (it|that|them))\b", re.I)
-
-
-def _drop_missing_reply(msg: str, session, given: Dict[str, str]) -> Dict[str, str]:
-    gone = _missing_columns(session)
-    cov = given.get("covariates")
-    if not gone or not cov or not _DROP_WORDS.search(msg or ""):
-        return {}
-    names = [c.strip() for c in str(cov).split(",") if c.strip()]
-    kept = [c for c in names if c not in gone]
-    if len(kept) == len(names) or not kept:
-        return {}
-    return {"covariates": ", ".join(kept)}
 
 
 def _take_calls(session: Session) -> Session:
@@ -1127,12 +1159,20 @@ def _execute_steps(steps, session, history, msg, replies, client, prof, write_pr
             # select_external -> edit_and_run, and the agent would stop
             # without a fit. The roles the analyst wrote are
             # read; what is missing goes to `complete`, which asks.
-            fresh = session.declaration is None and not session.pending
+            fresh = repairs.on("run_step_reads_roles") and session.declaration is None and not session.pending
+            if fresh:
+                repairs.fired("run_step_reads_roles")
             given = (_answers_of(session.declaration) if session.declaration is not None
                      else dict(session.pending))
             sources = dict((session.declaration.sources if session.declaration is not None
                             else session.pending_sources) or {})
-            if act == "edit_and_run" or fresh:
+            if boundary.conventional():
+                # the conventional context: every run reads the specification back
+                # from the exchange, whatever the step
+                given, sources, session, notes = _reconstruct(client, model, msg, session, prof)
+                if notes:
+                    history.append([None, "\n\n".join(notes)])
+            elif act == "edit_and_run" or fresh:
                 _step("Finding the columns you named")
                 ext = boundary.extract_roles(client, model, msg, prof,
                                                  *boundary.examples_for(msg, prof),
@@ -1204,6 +1244,14 @@ def _settled(answers: Dict[str, str], sources: Dict[str, str]) -> str:
     return "So far:\n\n```\n" + "\n".join(lines) + "\n```\n\n"
 
 
+# Asked when a message was read as a request for an evaluation by repeated splits and has no word
+# about splits (intent.validate). The reply decides, as the question says.
+SPLITS_QUESTION = ("I read your message as asking for an evaluation over repeated random splits, which "
+                   "refits the whole analysis many times, but the message does not say that. If that is "
+                   "what you want, say \"evaluate by repeated splits\". Otherwise say \"run it again\" "
+                   "and the analysis is run once more as it stands.")
+
+
 def submit_answer(msg: str, history, session, endpoint, model, api_key,
                   write_prose=False, tz_known=False):
     """Read one message and go as far as it allows: settle, verify, run.
@@ -1222,16 +1270,26 @@ def submit_answer(msg: str, history, session, endpoint, model, api_key,
 
     prof = session.profile
     model_ok = bool(api_key) or "localhost" in (endpoint or "")
-    given: Dict[str, str] = dict(session.pending)
-    sources: Dict[str, str] = dict(session.pending_sources)
+    # the conventional context (an ablation): nothing settled on an earlier turn is
+    # carried as a field; what the analysis is gets read back from the exchange
+    conv = boundary.conventional()
+    given: Dict[str, str] = {} if conv else dict(session.pending)
+    sources: Dict[str, str] = {} if conv else dict(session.pending_sources)
     replies: List[str] = []
+    splits_q = False
     used_model = False
     session = session.start_turn(msg)
     try:
-        answers = _answers_from_reply(msg) or _drop_missing_reply(msg, session, given)
+        answers = _answers_from_reply(msg)
         if answers:
             # 🔴 a numbered reply never reaches the model
-            if not given and session.declaration is not None:
+            if conv and model_ok:
+                # the conventional context: the rest of the specification is
+                # read back from the exchange; the numbered items then replace
+                # the fields they answer
+                given, sources, session, _ = _reconstruct(
+                    _client(endpoint, api_key), model, msg, session, prof)
+            elif not given and session.declaration is not None:
                 # after a run (nothing pending): the current declaration is
                 # the base and only the numbered items change -- how an
                 # analyst asks for the discrete row ("7) 7 53") or swaps one
@@ -1278,40 +1336,18 @@ def submit_answer(msg: str, history, session, endpoint, model, api_key,
                                   columns=[c.get("name") for c in (session.profile or {}).get("columns") or []
                                            if isinstance(c, dict)])
             intents = intent.dispatch_order(intent.validate(
-                msg, raw, result_present=session.result is not None))
+                msg, raw, result_present=session.result is not None,
+                splits_asked=actions.asked_last_turn(session, "splits_unconfirmed")))
             used_model = True
             session = _take_calls(session)
-            # 🔴 A message that writes the file's own column names declares
-            # roles, whatever M1 typed. Qwen2.5 has typed a request that named
-            # the set, the case indicator and five covariates as
-            # `describe_external` alone, and the turn ended with the external
-            # card and no fit. The
-            # rule adds the intent by a deterministic test (textmatch, the
-            # corpus's own rule); what the model reads is still checked by
-            # the backing check and by verify, so nothing is guessed here.
-            if (session.declaration is None
-                    and not any(i.kind in ("declare_roles", "edit_declaration") for i in intents)):
-                # An out-of-scope request that names columns ("competing risks
-                # on time and status") is refused, not analysed: the names are
-                # counted OUTSIDE the refused span. An aside at the end of an
-                # ordinary request ("also, could you draw a Kaplan-Meier
-                # curve": Qwen2.5 has typed the aside alone and the whole
-                # message was refused) leaves the roles
-                # the message writes elsewhere, so the analysis runs and the
-                # aside is declined in the same reply.
-                rest = msg
-                for i in intents:
-                    if i.kind == "out_of_scope" and i.evidence:
-                        rest = rest.replace(i.evidence, " ")
-                named = textmatch.names_mentioned(
-                    rest, [c["name"] for c in prof.get("columns", [])])
-                if len(named) >= 2:
-                    ev = sorted(named, key=lambda n: rest.find(n))[0]
-                    intents = intent.dispatch_order(list(intents) + [intent.Intent(
-                        kind="declare_roles", evidence=ev, evidence_verified=True)])
-                    session = _log_action(session, route="declare_roles_by_rule",
-                                          columns_named=sorted(named),
-                                          beside_out_of_scope=any(i.kind == "out_of_scope" for i in intents))
+            # (the typing of the message is the model's: the harness does not add an
+            # intent the model did not return)
+            # The check on an evaluation by repeated splits: read from a message that has no
+            # word about splits, it is not started; the analyst is asked which they want.
+            splits_q = any(i.demoted_from == "evaluate_by_splits" and i.kind == "other" for i in intents)
+            if splits_q:
+                replies.append(SPLITS_QUESTION)
+                session = _log_action(session, route="splits_unconfirmed")
             # components 5-7: the acts of this turn are a deterministic
             # function of the phase and the typed intents; the plan is
             # checked against the action set's own rules and logged before
@@ -1333,7 +1369,12 @@ def submit_answer(msg: str, history, session, endpoint, model, api_key,
             queue = list(acts)
             while queue:                      # a queue, not a for: a dead-ended
                 act = queue.pop(0)            # plan may append its fallback acts
-                if act is actions.Act.PROPOSE_ROLES:
+                if act is actions.Act.PROPOSE_ROLES and conv:
+                    # the conventional context: the whole specification, read back
+                    # from the exchange; nothing is merged from a stored declaration
+                    given, sources, session, notes = _reconstruct(client, model, msg, session, prof)
+                    replies.extend(notes)
+                elif act is actions.Act.PROPOSE_ROLES:
                     it = by_kind.get("edit_declaration") or by_kind["declare_roles"]
                     if session.declaration is not None:
                         # the current declaration is the base; only the roles
@@ -1375,6 +1416,14 @@ def submit_answer(msg: str, history, session, endpoint, model, api_key,
                         session = _log_action(session, route="event_value_conflict",
                                               read=unbacked.get("event_value"),
                                               why=how["event_value"])
+                    if str(how.get("covariates") or "").startswith("ask:"):
+                        # the reading listed a predictor that is in neither the file nor
+                        # the message: asked (item 4), and the analyst is told why
+                        replies.append("Before fitting, the predictors need to be confirmed: "
+                                       + how["covariates"][len("ask: "):] + ".")
+                        session = _log_action(session, route="covariates_invented",
+                                              read=unbacked.get("covariates_invented"),
+                                              why=how["covariates"])
                     if unbacked:
                         session = _log_action(session, route="unbacked_names",
                                               dropped=unbacked)
@@ -1408,10 +1457,50 @@ def submit_answer(msg: str, history, session, endpoint, model, api_key,
                         # question) is answered by the model; the named refusals stay as they are
                         said, session = _chat_answer(client, model, msg, session, prof, history)
                     replies.append(said or intent.refusal(oos))
+                elif act is actions.Act.SET_METHOD:
+                    # a requirement on the method (a penalty, a way of borrowing, or its withdrawal):
+                    # the current declaration is run again; the requirement itself is read and
+                    # verified where the analysis is planned (analyst.read_request)
+                    # The check on the file: a message read as a requirement on the method that
+                    # names a loaded external file other than the one in use. Which file the
+                    # analysis borrows from is the analyst's to say, so it is asked, and nothing
+                    # runs on the file that happens to be active.
+                    low_msg = (msg or "").lower()
+                    other_file = [n for n in session.externals
+                                  if n != session.external_name and n.lower() in low_msg]
+                    if other_file and actions.Act.SELECT_EXTERNAL not in acts:
+                        replies.append(
+                            "Your message names " + ", ".join(f"`{n}`" for n in other_file)
+                            + (f", and the external file in use is `{session.external_name}`"
+                               if session.external_name else "")
+                            + ". Which of the loaded external files do you mean? "
+                            + ", ".join(f"`{n}`" for n in session.externals)
+                            + ". Name it and I will use it.")
+                        session = _log_action(session, route="method_message_names_other_file",
+                                              named=other_file, active=session.external_name)
+                        if not conv and session.declaration is None and any(given.values()):
+                            # roles this same message declared are kept for the turn that answers
+                            keep_g = {k: v for k, v in given.items() if k in _ROLE_KEYS}
+                            session = session.with_pending(
+                                keep_g, {k: v for k, v in sources.items() if k in keep_g})
+                        acts = [a for a in acts if a is not actions.Act.COMPLETE]
+                        continue
+                    if actions.Act.COMPLETE in acts and actions.Act.PROPOSE_ROLES not in acts:
+                        if conv:
+                            given, sources, session, notes = _reconstruct(client, model, msg, session, prof)
+                            replies.extend(notes)
+                        elif session.declaration is not None:
+                            base = _answers_of(session.declaration)
+                            base.update(given)
+                            given = base
+                            srcs = dict(session.declaration.sources or {})
+                            srcs.update(sources)
+                            sources = srcs
                 elif act is actions.Act.SELECT_EXTERNAL:
                     it = by_kind.get("select_external") or by_kind.get("describe_external")
                     name = getattr(it, "external_name", None)
-                    if not name and len(session.externals) == 1:
+                    if repairs.on("single_file_selected") and not name and len(session.externals) == 1:
+                        repairs.fired("single_file_selected")
                         # "use it if it helps" with one file loaded names that file
                         # (otherwise the turn asks "which of the loaded files"
                         # with a list of one and never runs)
@@ -1420,7 +1509,14 @@ def submit_answer(msg: str, history, session, endpoint, model, api_key,
                         session = session.select_external(name)
                         replies.append(f"Using **{name}** as the external information "
                                        f"for the next analysis.")
-                        if session.declaration is not None:
+                        if conv and actions.Act.PROPOSE_ROLES not in acts:
+                            # the conventional context: the analysis to re-run on the
+                            # selected file is read back from the exchange
+                            given, sources, session, notes = _reconstruct(client, model, msg, session, prof)
+                            replies.extend(notes)
+                        elif conv:
+                            pass
+                        elif session.declaration is not None:
                             # what this turn or an unfinished question already
                             # holds stays on top of the declaration (otherwise
                             # the covariate edit of the message before is wiped
@@ -1436,28 +1532,10 @@ def submit_answer(msg: str, history, session, endpoint, model, api_key,
                                        + ", ".join(f"`{n}`" for n in session.externals)
                                        + ". Name it and I will use it.")
                         acts = [a for a in acts if a is not actions.Act.COMPLETE]
-                    elif actions.Act.COMPLETE in acts and session.external_refusal:
-                        # nothing is loaded because the file was refused, and the
-                        # same message declares the analysis: it runs on the cohort
-                        # alone, and the reply says so and why, in place of the
-                        # borrowing it asked for. Waiting here would make the
-                        # outcome depend on whether the model typed the sentence
-                        # as a selection: the same risk-score file could run on
-                        # the cohort alone under one model and wait under
-                        # another. The refusal is on record from the load and
-                        # is restated.
-                        why = "; ".join(str(r.get("message") or r.get("code"))
-                                        for r in session.external_refusal[:3])
-                        replies.append(f"**{name or 'The external file'} could not be used** "
-                                       f"({why}), so nothing is borrowed: the analysis "
-                                       f"below is on your cohort alone. Upload a usable "
-                                       f"release to borrow from it.")
-                        session = _log_action(session, route="refused_external_selected",
-                                              named=name, ran_internal_only=True)
                     else:
-                        # nothing is loaded (the file was refused, see above) and
-                        # no analysis is declared in this message: it waits for a
-                        # usable file or an explicit "run on my cohort alone"
+                        # nothing is loaded (a file that was refused stays refused):
+                        # the turn waits for a usable file or an explicit "run on
+                        # my cohort alone"; it does not decide that for the analyst
                         replies.append("No external file is loaded, so there is nothing "
                                        "to borrow from. Upload a usable file, or say "
                                        "that you want the analysis on your cohort alone.")
@@ -1471,45 +1549,24 @@ def submit_answer(msg: str, history, session, endpoint, model, api_key,
                     session = _take_calls(session)
                     steps = boundary.validate_steps(msg, raw_steps, list(session.externals),
                                                     len(session.results))
-                    decl_it = by_kind.get("declare_roles")
-                    if (steps and all(st["act"] == "select_external" for st in steps)
-                            and decl_it is not None and not ablation.on("no_planner_fallback")):
-                        # a plan that only selects a file, for a message that
-                        # declares the roles and asks for the analysis: the run
-                        # the message itself requests follows the selection
-                        # (Qwen2.5 has planned "select_external" alone, and the
-                        # turn ended with nothing fitted)
-                        steps.append({"act": "run", "external": None,
-                                      "evidence": str(decl_it.evidence or "")[:200],
-                                      "added_by": "harness: the message declares roles"})
                     session = _log_action(session, route="plan_steps",
                                           proposed=raw_steps.get("steps"),
                                           accepted=steps,
                                           reasoning=str(raw_steps.get("reasoning") or "")[:600])
                     if not steps:
                         # no usable plan (a thinking model can spend its budget and
-                        # return nothing; a cut plan is the other way
-                        # here). If the message ALSO names roles or a release, it is
-                        # handled as one analysis by the ordinary acts rather than
-                        # dead-ending; only a message that offers nothing else asks back.
-                        rest = [i for i in intents if i.kind != "multi_step"]
-                        fallback = (actions.plan(session, rest)
-                                    if rest and not ablation.on("no_planner_fallback") else [])
-                        if fallback and actions.Act.ASK not in fallback and not actions.check(session, fallback):
-                            session = _log_action(session, route="plan_steps_fallback",
-                                                  acts=[a.value for a in fallback])
-                            replies.append("I could not lay that out as separate steps, so I "
-                                           "am treating it as one analysis.")
-                            replan = fallback
-                        else:
-                            replies.append("I could not turn that into steps I can carry out. "
-                                           "Say which external file to use, or ask for one "
-                                           "analysis at a time.")
+                        # return nothing, or every step was cut by the check): the
+                        # analyst is told and asked; the turn is not rebuilt for them
+                        replies.append("I could not turn that into steps I can carry out. "
+                                       "Say which external file to use, or ask for one "
+                                       "analysis at a time.")
                 elif act in (actions.Act.EVALUATE_BY_SPLITS, actions.Act.DRAW_KM,
                              actions.Act.RESTYLE_FIGURE):
                     # V4: carried out after the turn's run, if it makes one (below)
                     pass
                 elif act is actions.Act.ASK:
+                    if splits_q:
+                        continue          # the question of this turn is already in the reply
                     comp = complete(prof, given, session.dict_decl,
                                     remembered=session.remembered)
                     lead = ("Nothing has been fitted yet, so there is no result to "
@@ -1705,41 +1762,6 @@ def _settle_and_run(session, history, msg, given, sources, replies, used_model,
     if ext is not None and ext.individual_data:
         d = ext.individual_data
         bad = []
-        # a release in the cohort's own layout whose outcome columns the
-        # reading left to the declaration (external.canonicalise): filled here
-        # by name, when the table carries them; the checks below then hold it
-        # to the declaration like any other external cohort
-        if d.get("outcome_from_declaration") and not d.get("event_column"):
-            d = dict(d)
-            if decl.event_col in d["columns"]:
-                d["event_column"] = decl.event_col
-                d["event_value"] = decl.event_value
-            if decl.time_col and not d.get("time_column") and decl.time_col in d["columns"]:
-                d["time_column"] = decl.time_col
-            ext.individual_data = d
-            session = _log_action(session, route="external_outcome_from_declaration",
-                                  time=d.get("time_column"), event=d.get("event_column"))
-        # 🔴 The declaration decides the design, whichever arrived first. A
-        # release read BEFORE the declaration is read without knowing it, and
-        # on another matched sample the model can name a covariate as the
-        # follow-up time (Qwen3-8B has named 'age') -- the same table read
-        # after a matched declaration is
-        # read with no time (`canonicalise(matched_design=True)`). So under a
-        # matched declaration the model's time column is set aside here by
-        # the same rule, the card records it, and what is checked is what
-        # the matched estimator uses: the set column and the case column.
-        if (decl.stratum_col and not decl.time_col and d.get("time_column")
-                and decl.stratum_col in d["columns"]):
-            named = d["time_column"]
-            d = dict(d, time_column=None)
-            ext.individual_data = d
-            ext.notes.append(f"the reading named {named!r} as the follow-up time; "
-                             f"your declaration is a matched design with "
-                             f"{decl.stratum_col!r} as the set column, which the "
-                             f"table carries, so it is read as a matched sample "
-                             f"like yours and {named!r} stays a covariate")
-            session = _log_action(session, route="external_time_set_aside",
-                                  named=named, stratum=decl.stratum_col)
         if decl.stratum_col and decl.stratum_col not in d["columns"]:
             bad.append(f"it lacks your matched-set column {decl.stratum_col!r}")
         if d["time_column"] != decl.time_col:
@@ -1923,6 +1945,36 @@ def run_analysis(session, write_prose, endpoint, model, api_key, history):
             opts = analyst.options_for(session.declaration, ext_kw, data_path=session.data_path)
             words = "\n\n".join(a["message"] for a in session.actions
                                  if isinstance(a, dict) and a.get("message"))
+            # what the analyst fixed about the method is a typed field of the session, binding on every
+            # analysis until they change it; a change is read from the messages since the last analysis.
+            # A session kept only in its context (the ablation arm) carries no such field.
+            keep_field = not boundary.conventional()
+            fixed = session.method_request if keep_field else None
+            read_change = True
+            if keep_field and session.method_turn > 0:
+                # after the first analysis a change is read only from a message typed as one about the
+                # method (M1: `set_method`): two independent readings must agree before a restriction
+                # binds, and a message about a file or a column is never read for one
+                turn_now, read_change, asked_at = 0, False, -1
+                for a in session.actions:
+                    if not isinstance(a, dict):
+                        continue
+                    if a.get("message"):
+                        turn_now = int(a.get("turn") or 0)
+                    elif a.get("route") == "method_request_unavailable":
+                        asked_at = turn_now      # the system told the analyst their request cannot be fitted
+                    elif (a.get("route") == "intent" and turn_now > session.method_turn
+                          and any((i or {}).get("kind") == "set_method" for i in a.get("intents") or [])):
+                        read_change = True
+                if asked_at == session.method_turn:
+                    read_change = True           # the reply to that is about the method, however it was typed
+                if fixed is None:
+                    # an analysis was planned and nothing was fixed: only a new message can fix something
+                    fixed = {"read": True}
+            new_words = ("\n\n".join(a["message"] for a in session.actions
+                                      if isinstance(a, dict) and a.get("message")
+                                      and int(a.get("turn") or 0) > session.method_turn)
+                         if keep_field else None)
 
             def _fit(pl, reuse):
                 _step("Fitting the planned models")
@@ -1941,7 +1993,26 @@ def run_analysis(session, write_prose, endpoint, model, api_key, history):
                 _step("Planning which models to fit")
                 loop = analyst.run_loop(analyst.model_proposer(_client(endpoint, api_key), model),
                                         _fit, declaration=session.declaration, card=card,
-                                        opts=opts, words=words, check_intervals=_check_intervals)
+                                        opts=opts, words=words, check_intervals=_check_intervals,
+                                        fixed=fixed, new_words=new_words, read_change=read_change)
+            except analyst.RequestUnavailable as exc:
+                session = _take_calls(session)
+                if keep_field:
+                    # what they asked for is on record although nothing was fitted: their next message
+                    # (another kind of model, or "any will do") is then read as a change to it
+                    session = session.with_method_request(exc.request, exc.change)
+                session = _log_action(session, route="method_request_unavailable",
+                                      request=exc.request, available=exc.available)
+                ev = (exc.request or {}).get("evidence")
+                can = "\n".join(f"- {analyst.member_label(k, opts.has_Q)}" for k in exc.available
+                                if k not in ("external", "external_discrete"))
+                history.append([None,
+                    "**What you asked for cannot be fitted with these data.** You fixed "
+                    f"{analyst.P.request_text(exc.request)}"
+                    + (f" (you wrote: \"{ev}\")" if ev else "") + ", and nothing that can be fitted here "
+                    "is of that kind. What can be fitted here:\n\n" + can
+                    + "\n\nNothing was fitted. Tell me which of these to use, or that any of them will do."])
+                return (history, "", session) + _EMPTY
             except pipeline.PipelineRefusal as exc:
                 session = _take_calls(session)
                 why = "\n".join(f"- {r['message']}" for r in exc.refusals)
@@ -1949,7 +2020,10 @@ def run_analysis(session, write_prose, endpoint, model, api_key, history):
                                       "\n\nNothing was reported."])
                 return (history, "", session) + _EMPTY
             session = _take_calls(session)
+            if keep_field:
+                session = session.with_method_request(loop.request, loop.request_change)
             session = _log_action(session, route="analysis_planned",
+                                  request=loop.request, request_change=loop.request_change,
                                   row=loop.plan.get("row"),
                                   members=[m["key"] for m in loop.plan.get("members") or []],
                                   units=sum(int(st.get("units") or 0) for st in loop.steps

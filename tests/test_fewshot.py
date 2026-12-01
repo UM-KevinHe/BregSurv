@@ -192,8 +192,9 @@ def main() -> int:
                                   "covariate": ["age", "bmi", "egfr"]})
     backed, unbacked, how = boundary.backed_roles(q, prof_e, guess)
     check(backed.get("time") is None and unbacked.get("time") == ex_col
-          and ex_col in (unbacked.get("covariates") or []) and backed.get("covariates") == "age",
-          f"a copied example name ({ex_col}) is dropped for the time role and from the covariates",
+          and ex_col in (unbacked.get("covariates") or []) and backed.get("covariates") is None
+          and str(how.get("covariates", "")).startswith("ask:"),
+          f"a copied example name ({ex_col}) is dropped for the time role, and the predictors are asked",
           f"{backed} {unbacked}")
     from bregsurv_agent.state import Session
     from bregsurv_agent.declaration import Declaration, Verification

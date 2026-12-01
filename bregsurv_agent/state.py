@@ -81,6 +81,12 @@ class Session:
     # the agent draws); carried into the declaration at verify time
     test_data_path: Optional[str] = None
     test_data_expr: Optional[str] = None
+    # what the analyst fixed about the method (the penalty of the fitted models, the way of borrowing),
+    # in their own words: None, a request (plan.clean_request), or {"lifted": True} once withdrawn. It is
+    # binding on every later analysis of the session until the analyst changes it. `method_turn` is the
+    # analyst turn up to which their messages were read for it.
+    method_request: Optional[Dict[str, Any]] = None
+    method_turn: int = 0
     # sessions: which stored session this is, when past analyses are kept
     # (`sessions.SessionStore`). None in a deployment that keeps none, and
     # nothing in the agent reads it -- the store does the rest.
@@ -281,6 +287,15 @@ class Session:
                           results=list(self.results) + [result],
                           temp=list(self.temp) + ([outdir] if outdir else []))
 
+    def with_method_request(self, request: Optional[Dict[str, Any]], change: str) -> "Session":
+        """The request in force after an analysis was planned: kept, set or lifted (analyst.resolve_request)."""
+        rec = self.method_request
+        if change == "set" and request:
+            rec = dict(request, turn=self.turns)
+        elif change == "lifted":
+            rec = {"lifted": True, "turn": self.turns}
+        return replace(self, method_request=rec, method_turn=self.turns)
+
     def start_turn(self, message: str) -> "Session":
         return replace(self, turns=self.turns + 1,
                        actions=list(self.actions)
@@ -323,6 +338,7 @@ class Session:
             "active_external": self.external_name,
             "n_results": len(self.results),
             "remembered_declaration": bool(self.remembered),
+            "method_request": self.method_request,
             "declaration_sources": dict(getattr(decl, "sources", {}) or {}),
             "n_model_calls": len(self.model_calls),
             "n_actions": len(self.actions),

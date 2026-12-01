@@ -122,14 +122,15 @@ def main() -> int:
     import os
     saved = dict(os.environ)
     try:
-        for k in ("BREGSURV_THINKING", "BREGSURV_TEMPERATURE", "BREGSURV_SEED"):
+        for k in ("BREGSURV_THINKING", "BREGSURV_TEMPERATURE", "BREGSURV_SEED",
+                  "BREGSURV_READING_TEMPERATURE", "BREGSURV_READING_TOP_P"):
             os.environ.pop(k, None)
         q = boundary.decoding_for("role_extraction"); w = boundary.decoding_for("report_prose")
         # V4: unset means "per act" -- reading and writing acts send thinking off
         p = boundary.decoding_for("analysis_plan")
-        check(q["temperature"] == 0.0 and w["temperature"] == 0.7 and q["thinking"] is False
+        check(q["temperature"] == 0.6 and q["top_p"] == 0.95 and w["temperature"] == 0.7 and q["thinking"] is False
               and w["thinking"] is False and p["thinking"] is True,
-              "quoting acts are greedy, writing acts are sampled, only the planning acts think",
+              "reading acts are sampled at 0.6 / 0.95, writing acts at 0.7, only the planning acts think",
               f"{q} {w} {p}")
         os.environ["BREGSURV_THINKING"] = "on"
         t = boundary.decoding_for("role_extraction")

@@ -37,6 +37,81 @@ DEFAULT_BUDGET = int(os.environ.get("BREGSURV_FIT_BUDGET", "20") or 20)
 MAX_GRID = 100           # the default grids have 41 or 81 points; a plan moves the range, not the density
 NETWORK_KEYS = ("internal_nn", "diskd")
 
+# What the analyst may fix about the method, in their own words (the plan's `request`): the penalty of
+# the fitted models and the way of borrowing. A request is binding: only members inside it are
+# admissible, so nothing outside it can be fitted or selected.
+PENALTIES = ("none", "ridge", "lasso")
+FAMILIES = ("target", "kl", "coefficient", "records")
+FAMILY_WORDS = {"target": "the target cohort alone", "kl": "Kullback-Leibler borrowing",
+                "coefficient": "coefficient-space borrowing", "records": "borrowing the other cohort's records"}
+
+
+def family_of(key: str) -> str:
+    """The way a member borrows: one of FAMILIES."""
+    b = base_key(key)
+    if b in ("external", "external_discrete"):
+        return "released"
+    head = b.split("_")[0]
+    return {"kl": "kl", "discretekl": "kl", "diskd": "kl", "mahalanobis": "coefficient",
+            "euclidean": "coefficient", "indi": "records"}.get(head, "target")
+
+
+def penalty_of(key: str) -> str:
+    b = base_key(key)
+    return "ridge" if b.endswith("_ridge") else "lasso" if b.endswith("_lasso") else "none"
+
+
+def clean_request(req: Any) -> Optional[Dict[str, Any]]:
+    """A request in canonical form, or None when it fixes nothing: `penalty` and `families` are
+    sublists of PENALTIES and FAMILIES in that order (None = not fixed), `evidence` the analyst's words."""
+    if not isinstance(req, dict):
+        return None
+    pen = [x for x in PENALTIES if x in (req.get("penalty") or [])] or None
+    fam = [x for x in FAMILIES if x in (req.get("families") or [])] or None
+    if pen is not None and len(pen) == len(PENALTIES):
+        pen = None
+    if fam is not None and len(fam) == len(FAMILIES):
+        fam = None
+    if pen is None and fam is None:
+        return None
+    out: Dict[str, Any] = {"penalty": pen, "families": fam}
+    ev = " ".join(str(req.get("evidence") or "").split())
+    if ev:
+        out["evidence"] = ev[:600]
+    return out
+
+
+def within_request(key: str, request: Optional[Dict[str, Any]]) -> bool:
+    """Whether a member is inside what the analyst fixed. The released model unchanged is not a fitted
+    model: it has no penalty and belongs to no way of borrowing, so it is outside every request (and is
+    scored on a partition a fitted member draws, so it cannot stand alone)."""
+    if not request:
+        return True
+    fam, pen = family_of(key), penalty_of(key)
+    if fam == "released":
+        return False
+    fams, pens = request.get("families"), request.get("penalty")
+    if fams and fam not in fams:
+        return False
+    return not pens or pen in pens
+
+
+def request_text(request: Optional[Dict[str, Any]]) -> str:
+    """What a request fixes, in words (for the planner, the analyst and the report)."""
+    if not request:
+        return "nothing"
+    bits = []
+    pens = request.get("penalty")
+    if pens:
+        bits.append({("none",): "models without a penalty", ("ridge",): "ridge-penalised models",
+                     ("lasso",): "lasso-penalised models",
+                     ("ridge", "lasso"): "penalised models (ridge or lasso)"}.get(
+                         tuple(pens), "models with penalty " + " or ".join(pens)))
+    fams = request.get("families")
+    if fams:
+        bits.append(" or ".join(FAMILY_WORDS[f] for f in fams))
+    return "; ".join(bits)
+
 
 def log_grid(lo: float, hi: float, points: int) -> List[float]:
     """`points` values from `lo` to `hi`, evenly spaced on the log scale (six significant digits),
@@ -105,6 +180,10 @@ def protected_core(row: str, keys: Iterable[str], penalise_target: bool = False)
         pen = {"cox": "internal_lasso", "cox_ties": "internal_lasso_ties"}.get(row)
         if pen and pen in keys:
             target = pen
+    if target not in keys:
+        # the analyst fixed a penalty: the target-only fit of that penalty is the way of not borrowing
+        suf = "_ties" if row == "cox_ties" else ""
+        target = next((k for k in ("internal_lasso" + suf, "internal_ridge" + suf) if k in keys), target)
     released = "external_discrete" if row == "discrete" else "external"
     return [k for k in (target, released) if k and k in keys]
 
@@ -126,7 +205,7 @@ def validate(plan: Dict[str, Any], *, design: str, external_form: str, has_basel
              covariates: List[str], covered: List[str], budget: int = DEFAULT_BUDGET,
              intervals_open: bool = False, ties_allowed: Tuple[str, ...] = TIES,
              mask_evidence_text: Optional[str] = None, penalise_target: bool = False,
-             wide: bool = False
+             wide: bool = False, request: Optional[Dict[str, Any]] = None
              ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, str]], int]:
     """Check a plan and return (the plan in canonical form, problems, cost). The plan is refused when any
     problem is listed; the canonical form fixes member order (the library's), sorts and dedupes grids,
@@ -141,11 +220,19 @@ def validate(plan: Dict[str, Any], *, design: str, external_form: str, has_basel
     if row not in ROWS:
         bad("row_unknown", f"row {row!r} is not one of {', '.join(ROWS)}")
         return None, problems, 0
-    keys = admissible_keys(row, design, external_form, has_baseline, wide)
-    if not keys:
+    every = admissible_keys(row, design, external_form, has_baseline, wide)
+    if not every:
         bad("row_not_admissible", f"the {row} row does not exist for a {design} with {external_form}")
         return None, problems, 0
+    request = clean_request(request)
+    keys = [k for k in every if within_request(k, request)]
+    if not keys:
+        bad("request_leaves_nothing", f"nothing on the {row} row is inside what the analyst fixed "
+                                      f"({request_text(request)})")
+        return None, problems, 0
     out: Dict[str, Any] = {"row": row}
+    if request:
+        out["request"] = request
     if row == "cox_ties":
         t = str(plan.get("ties") or "breslow")
         if t not in TIES:
@@ -192,7 +279,11 @@ def validate(plan: Dict[str, Any], *, design: str, external_form: str, has_basel
     for m in plan.get("members") or []:
         k = str(m.get("key") or "")
         if k not in keys:
-            bad("member_not_admissible", f"{k!r} is not a member of the {row} row here (admissible: {', '.join(keys)})")
+            if k in every:
+                bad("member_outside_request", f"{k!r} is outside what the analyst fixed "
+                                              f"({request_text(request)}); inside it: {', '.join(keys)}")
+            else:
+                bad("member_not_admissible", f"{k!r} is not a member of the {row} row here (admissible: {', '.join(keys)})")
             continue
         if k in seen:
             bad("member_twice", f"{k!r} is listed twice")
@@ -310,8 +401,11 @@ def validate(plan: Dict[str, Any], *, design: str, external_form: str, has_basel
 
 
 def default_plan(row: str, design: str, external_form: str, has_baseline: bool,
-                 wide: bool = False) -> Dict[str, Any]:
+                 wide: bool = False, request: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Every admissible member on its default grid: what V3 fits. Used for the ablation "the planner's
-    decisions replaced by fixed defaults" and when no planner is configured."""
-    return {"row": row, "members": [{"key": k} for k in admissible_keys(row, design, external_form, has_baseline, wide)],
+    decisions replaced by fixed defaults" and when no planner is configured. With a `request` (what the
+    analyst fixed about the method), every admissible member inside it."""
+    request = clean_request(request)
+    return {"row": row, "members": [{"key": k} for k in admissible_keys(row, design, external_form, has_baseline, wide)
+                                    if within_request(k, request)],
             "reason": "fixed default: every admissible member on its default grid"}

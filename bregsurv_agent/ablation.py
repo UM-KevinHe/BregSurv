@@ -10,9 +10,10 @@ provenance (`describe()`), so an ablated run can never pass for a real one.
                   value that occurs nowhere in the column, or a covariate the
                   file lacks, reaches the estimator instead of a refusal
   no_planner_fallback
-                  a plan the model cannot lay out ends the turn (the
-                  planner fallbacks off): an empty plan is a dead end, a
-                  plan of only `select_external` gets no run appended
+                  no effect since 2026-12-01: the planner fallbacks it removed
+                  are no longer part of the harness (an empty plan ends the turn
+                  with a question, a plan of only `select_external` gets no run
+                  appended). The name is still accepted so older run scripts work.
   no_constrained  the schemas are described in the prompt but not enforced by
                   the grammar; the reply is parsed as free text
   no_planner      V4: the planner's decisions replaced by fixed defaults -- every

@@ -69,15 +69,16 @@ def main() -> int:
     b, u, s = B.backed_roles(msg3, prof, {"time_column": "time", "event_column": "status",
                                           "stratum_column": "stratum",
                                           "covariate_columns": ["stratum"]})
-    check(b.get("stratum") == "stratum" and "covariates" not in b,
-          "a column read as the strata is not also taken as a predictor", str(b))
-    check(u.get("covariates_named_as_role") == ["stratum"] and "covariates" not in u,
-          "it is logged under its own key, not reported as a name the analyst did not write", str(u))
+    check(b.get("stratum") == "stratum" and b.get("covariates") == "stratum",
+          "a reading that lists the strata column as the predictor stands as read "
+          "(the declaration's own check then refuses it by name, below)", str(b))
+    check("covariates_named_as_role" not in u and "covariates" not in u,
+          "no rule takes the column out of the reading", str(u))
     b, u, s = B.backed_roles(msg3, prof, {"time_column": "time", "event_column": "status",
                                           "stratum_column": "stratum",
                                           "covariate_columns": ["stratum", "Z1", "Z2"]})
-    check("covariates" not in b and u.get("covariates_named_as_role") == ["stratum"],
-          "with unwritten columns listed too, the covariates still fall to the rule", str((b, u)))
+    check(b.get("covariates") == "B" and u.get("covariates") == ["Z1", "Z2"],
+          "with unwritten columns listed too, 'every other column' is the every-usable-column set", str((b, u)))
     from bregsurv_agent.declaration import Declaration, _own_checks
     codes = [r["code"] for r in _own_checks(prof, Declaration(
         time_col="time", event_col="status", event_value="1", stratum_col="stratum",
@@ -133,21 +134,26 @@ def main() -> int:
         d = parse_reply(pn, dict(comp.answers))
         check(d.time_col is None and d.stratum_col == "set_id", "a matched design is declared")
 
-        print("D. a release in the cohort's layout takes its outcome from the declaration")
+        print("D. another cohort's records whose event column the reading did not name are refused")
         tables = X.read_tables(str(ncc_ext), run_r=_run_r)
         prov = {"path": str(ncc_ext), "file": ncc_ext.name}
         asg = [{"table": tables[0].name, "role": "individual_level_data"}]
-        obj = X.canonicalise(tables, asg, prov, cohort_columns=["set_id", "cc_status", "Z1", "Z2", "Z3"])
-        dd = obj.individual_data
-        check(obj.form == "individual_level_data" and dd.get("outcome_from_declaration")
-              and dd.get("event_column") is None, "accepted, the outcome left to the declaration")
-        check(any("taken from your declaration" in n for n in obj.notes), "and the card says so")
+        try:
+            X.canonicalise(tables, asg, prov, cohort_columns=["set_id", "cc_status", "Z1", "Z2", "Z3"])
+            refused = False
+        except X.ExternalRefusal as exc:
+            refused = exc.reasons[0]["code"] == "individual_roles_unnamed"
+        check(refused, "in the cohort's own layout: refused by name, the outcome is not filled from the declaration")
+        obj = X.canonicalise(tables, [dict(asg[0], event_column="cc_status", event_value="1")], prov,
+                             cohort_columns=["set_id", "cc_status", "Z1", "Z2", "Z3"])
+        check(obj.form == "individual_level_data" and obj.individual_data.get("event_column") == "cc_status",
+              "with the event column named by the reading, the matched sample is accepted")
         try:
             X.canonicalise(tables, asg, prov, cohort_columns=["a", "b", "c", "d", "e"])
             refused = False
         except X.ExternalRefusal:
             refused = True
-        check(refused, "a table in another layout with no named event is still refused")
+        check(refused, "a table in another layout with no named event is refused as well")
 
         print("E. a set id read as the follow-up time reopens the design, sets irregular or not")
         irows = []

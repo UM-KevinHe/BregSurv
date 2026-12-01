@@ -235,10 +235,14 @@ def main() -> int:
     tabs = (X.read_tables(str(FIX / "coefs_two_columns.csv"))
             + X.read_tables(str(FIX / "bad_cumhaz.csv")))
     asg, _ = X.check_assignment(tabs, X.heuristic_assignment(tabs))
-    # beside a sound coefficient table the defective baseline is set aside and said so
-    _o = X.canonicalise(tabs, asg, {"file": "x"})
-    check(_o.baseline_hazard is None and any("running sum" in m for m in _o.provenance.get("baseline_set_aside") or []),
-          "a cumulative hazard that is not the running sum is set aside, the coefficients kept")
+    # beside a sound coefficient table the defective baseline is still a refusal of the release
+    try:
+        X.canonicalise(tabs, asg, {"file": "x"})
+        check(False, "a cumulative hazard that is not the running sum refuses the release")
+    except X.ExternalRefusal as exc:
+        check(any("running sum" in str(r.get("message")) for r in exc.reasons),
+              "a cumulative hazard that is not the running sum refuses the release, coefficients or not",
+              exc.reasons[0]["message"][-40:])
     tabs = X.read_tables(str(FIX / "bad_cumhaz.csv"))
     asg, _ = X.check_assignment(tabs, X.heuristic_assignment(tabs))
     try:

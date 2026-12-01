@@ -59,9 +59,9 @@ def main():
     msg2 = "Time is followup_days, died is 1 for death. Adjust for age and hla_mismatch."
     b2, u2, s2 = boundary.backed_roles(msg2, prof2, {"time_column": "followup_days", "event_column": "died",
                                                        "event_value": "1", "covariate_columns": ["age", "hl_a_mismatch", "sight"]})
-    check(b2.get("covariates") == "age, hla_mismatch" and u2.get("covariates") == ["sight"]
-          and "spelling matched" in s2["covariates"] and "hl_a_mismatch -> hla_mismatch" in s2["covariates"],
-          "a respelled covariate is matched letter for letter to the column the analyst wrote; an alien name is dropped",
+    check(b2.get("covariates") is None and s2["covariates"].startswith("ask:")
+          and u2.get("covariates_invented") == ["hl_a_mismatch", "sight"],
+          "a name that is in neither the file nor the message is not matched to a column: the predictors are asked",
           str((b2.get("covariates"), u2, s2.get("covariates"))))
     os.environ["BREGSURV_ABLATE"] = "no_backing"
     b1, u1, s1 = boundary.backed_roles(msg, prof, ext)
@@ -107,9 +107,14 @@ def main():
             class completions:
                 @staticmethod
                 def create(**kw): return _Comp2()
-    out = boundary._chat(_Fake2(), "fake", "sys", "u", {"type": "object"}, "explain", max_tokens=50)
-    check(out.get("answer") == "x" and boundary.CALLS[-1].get("repaired") == "escaped single quote",
-          "an escaped single quote is repaired once and the repair is recorded", str(out)[:80])
+    try:
+        boundary._chat(_Fake2(), "fake", "sys", "u", {"type": "object"}, "explain", max_tokens=50)
+        refused = False
+    except ValueError as exc:
+        refused = "not valid JSON" in str(exc)
+    check(refused and boundary.CALLS[-1].get("error", "").startswith("invalid JSON")
+          and "repaired" not in boundary.CALLS[-1],
+          "output that is not JSON is a failed call; it is not patched into one", str(boundary.CALLS[-1].get("error"))[:80])
     boundary.call_log(clear=True)
 
     hdr("C. no_constrained: no response_format is sent; braces are parsed out of free text")
@@ -181,7 +186,7 @@ def main():
           "a covariate the file lacks is dropped in silence, with a note", str(d2.covariates))
     os.environ.pop("BREGSURV_ABLATE", None)
 
-    hdr("E. no_planner_fallback: an empty plan is a dead end again")
+    hdr("E. no_planner_fallback: an empty plan ends the turn, with the switch or without")
     try:
         os.environ["BREGSURV_MEMORY"] = "off"
         import app  # noqa: E402
@@ -232,12 +237,14 @@ def main():
                                           write_prose=False, tz_known=True)
     text_f = "\n".join(t for _, t in hf if t)
     check(cf is None and "could not turn that into steps" in text_f,
-          "with the fallback removed the turn dead-ends, nothing is fitted", text_f[-100:].replace("\n", " | "))
+          "under the switch an empty plan ends the turn, nothing is fitted", text_f[-100:].replace("\n", " | "))
     os.environ.pop("BREGSURV_ABLATE", None)
     hf2, _, sf2, cf2, *_ = app.submit_answer(msg_e, h0, s0_, "http://localhost:1/v1", "fake", "",
                                              write_prose=False, tz_known=True)
-    check(cf2 is not None and (sf2.get("result").provenance.get("session") or {}).get("ablation") == {"removed": []},
-          "with it back the run happens and the provenance records that nothing was removed")
+    text_f2 = "\n".join(t for _, t in hf2 if t)
+    check(cf2 is None and "could not turn that into steps" in text_f2,
+          "and without it as well: the harness has no fallback that rebuilds the turn (the switch has no effect)",
+          text_f2[-100:].replace("\n", " | "))
     hdr(f"RESULT: {passed}/{passed + failed} passed")
     return 1 if failed else 0
 

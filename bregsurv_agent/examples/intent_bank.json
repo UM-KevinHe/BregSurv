@@ -1,6 +1,6 @@
 {
  "built": "2026-10-05",
- "source": "jobs/v4/intent_bank/raw (I*) + raw_v2 by error category (J*), merge_bank_v2.py",
+ "source": "jobs/v4/intent_bank/raw (I*) + raw_v2 by error category (J*), merge_bank_v2.py; K* (20 items: set_method, and borrowing from a named file) added by hand 2026-12-01",
  "vocabulary": [
   "wl_days",
   "died_on_list",
@@ -9528,6 +9528,208 @@
      "external_name": null,
      "out_of_scope_reason": null
     }
+   ]
+  },
+  {
+   "id": "KA01",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (9 terms) | declaration: verified | result: present",
+   "message": "Nothing has changed on my side. Could you run the same analysis once more?",
+   "reasoning": "run the same analysis once more",
+   "intents": [
+    {"kind": "set_method", "evidence": "run the same analysis once more", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KA02",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (14 terms) | declaration: verified | result: present | external files loaded: registry_release.csv, consortium_model.json (active: registry_release.csv)",
+   "message": "Same model, same columns, same external file: just fit it again so I have a fresh report.",
+   "reasoning": "just fit it again",
+   "intents": [
+    {"kind": "set_method", "evidence": "just fit it again", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KA03",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (9 terms) | declaration: verified | result: present",
+   "message": "My session timed out before I saved the output. Rerun it as it stands, please.",
+   "reasoning": "Rerun it as it stands",
+   "intents": [
+    {"kind": "set_method", "evidence": "Rerun it as it stands", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KA04",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (9 terms) | declaration: verified | result: present | external files loaded: nephro_registry_coefs.csv, partner_cohort.parquet, uk_model.csv (active: uk_model.csv)",
+   "message": "Before I send this on, do the last analysis over without touching anything.",
+   "reasoning": "do the last analysis over without touching anything",
+   "intents": [
+    {"kind": "set_method", "evidence": "do the last analysis over without touching anything", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KA05",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (9 terms) | declaration: verified | result: present",
+   "message": "ok thanks. one more go at the identical fit please, I want to check the numbers come out the same",
+   "reasoning": "one more go at the identical fit",
+   "intents": [
+    {"kind": "set_method", "evidence": "one more go at the identical fit", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KA06",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (14 terms) | declaration: verified | result: present | external files loaded: registry_release.csv, consortium_model.json (active: registry_release.csv)",
+   "message": "Please redo the fit just as before.",
+   "reasoning": "redo the fit just as before",
+   "intents": [
+    {"kind": "set_method", "evidence": "redo the fit just as before", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KB01",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (9 terms) | declaration: verified | result: present",
+   "message": "For the next fit I want a ridge penalty on the model, nothing sparser. Go ahead and rerun.",
+   "reasoning": "I want a ridge penalty on the model",
+   "intents": [
+    {"kind": "set_method", "evidence": "I want a ridge penalty on the model", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KB02",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (9 terms) | declaration: verified | result: present",
+   "message": "Our statistician insists on an unpenalised model. Fit it that way.",
+   "reasoning": "insists on an unpenalised model",
+   "intents": [
+    {"kind": "set_method", "evidence": "insists on an unpenalised model", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KB03",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (14 terms) | declaration: verified | result: present | external files loaded: registry_release.csv, consortium_model.json (active: registry_release.csv)",
+   "message": "This time do not borrow anything at all; I want to see what our own data give alone.",
+   "reasoning": "do not borrow anything at all",
+   "intents": [
+    {"kind": "set_method", "evidence": "do not borrow anything at all", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KB04",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (9 terms) | declaration: verified | result: present",
+   "message": "Let the published model enter as one combined score and nothing more, please, and run it again.",
+   "reasoning": "Let the published model enter as one combined score",
+   "intents": [
+    {"kind": "set_method", "evidence": "Let the published model enter as one combined score", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KB05",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (9 terms) | declaration: verified | result: present | external files loaded: nephro_registry_coefs.csv, partner_cohort.parquet, uk_model.csv (active: uk_model.csv)",
+   "message": "Shrink our coefficients toward the published ones rather than using their risk score. Same variables.",
+   "reasoning": "Shrink our coefficients toward the published ones",
+   "intents": [
+    {"kind": "set_method", "evidence": "Shrink our coefficients toward the published ones", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KB06",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (9 terms) | declaration: verified | result: present",
+   "message": "can we have a lasso here? too many predictors for 90 events imo",
+   "reasoning": "can we have a lasso here",
+   "intents": [
+    {"kind": "set_method", "evidence": "can we have a lasso here", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KC01",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (9 terms) | declaration: verified | result: present",
+   "message": "Forget what I said about the penalty earlier. Let the system pick and run it.",
+   "reasoning": "Forget what I said about the penalty earlier",
+   "intents": [
+    {"kind": "set_method", "evidence": "Forget what I said about the penalty earlier", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KC02",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (14 terms) | declaration: verified | result: present | external files loaded: registry_release.csv, consortium_model.json (active: registry_release.csv)",
+   "message": "The restriction to ridge was my colleague's idea and she has changed her mind, so lift it and refit.",
+   "reasoning": "lift it and refit",
+   "intents": [
+    {"kind": "set_method", "evidence": "lift it and refit", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KD01",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (14 terms) | declaration: verified | result: present | external files loaded: registry_release.csv, consortium_model.json (active: registry_release.csv)",
+   "message": "Take consortium_model.json as the source to borrow from first.",
+   "reasoning": "Take consortium_model.json as the source to borrow from first",
+   "intents": [
+    {"kind": "select_external", "evidence": "Take consortium_model.json as the source to borrow from first", "external_form": null, "external_name": "consortium_model.json", "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KD02",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (9 terms) | declaration: verified | result: present | external files loaded: nephro_registry_coefs.csv, partner_cohort.parquet, uk_model.csv (active: uk_model.csv)",
+   "message": "Borrow from nephro_registry_coefs.csv this time and fit again.",
+   "reasoning": "Borrow from nephro_registry_coefs.csv this time",
+   "intents": [
+    {"kind": "select_external", "evidence": "Borrow from nephro_registry_coefs.csv this time", "external_form": null, "external_name": "nephro_registry_coefs.csv", "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KD03",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (14 terms) | declaration: none | result: none | external files loaded: registry_release.csv, consortium_model.json (active: consortium_model.json)",
+   "message": "The borrowing should begin from registry_release.csv. Time is wl_days, the event is died_on_list (1 = died), and please adjust for CAN_AGE_AT_LISTING, CAN_BMI and CAN_DIAB.",
+   "reasoning": "The borrowing should begin from registry_release.csv | Time is wl_days",
+   "intents": [
+    {"kind": "select_external", "evidence": "The borrowing should begin from registry_release.csv", "external_form": null, "external_name": "registry_release.csv", "out_of_scope_reason": null},
+    {"kind": "declare_roles", "evidence": "Time is wl_days", "external_form": null, "external_name": null, "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KD04",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (9 terms) | declaration: verified | result: present | external files loaded: nephro_registry_coefs.csv, partner_cohort.parquet, uk_model.csv (active: uk_model.csv)",
+   "message": "The external information should come from partner_cohort.parquet for this run.",
+   "reasoning": "The external information should come from partner_cohort.parquet",
+   "intents": [
+    {"kind": "select_external", "evidence": "The external information should come from partner_cohort.parquet", "external_form": null, "external_name": "partner_cohort.parquet", "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KD05",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (14 terms) | declaration: verified | result: present | external files loaded: registry_release.csv, consortium_model.json (active: registry_release.csv)",
+   "message": "Let's lean on consortium_model.json for the borrowing; the registry one is older.",
+   "reasoning": "Let's lean on consortium_model.json for the borrowing",
+   "intents": [
+    {"kind": "select_external", "evidence": "Let's lean on consortium_model.json for the borrowing", "external_form": null, "external_name": "consortium_model.json", "out_of_scope_reason": null}
+   ]
+  },
+  {
+   "id": "KD06",
+   "category": "K",
+   "state": "State: cohort loaded: yes | external information: coefficients (14 terms) | declaration: verified | result: present | external files loaded: registry_release.csv, consortium_model.json (active: registry_release.csv)",
+   "message": "Keep everything else, but take the external information from consortium_model.json and put a ridge penalty on the model.",
+   "reasoning": "take the external information from consortium_model.json | put a ridge penalty on the model",
+   "intents": [
+    {"kind": "select_external", "evidence": "take the external information from consortium_model.json", "external_form": null, "external_name": "consortium_model.json", "out_of_scope_reason": null},
+    {"kind": "set_method", "evidence": "put a ridge penalty on the model", "external_form": null, "external_name": null, "out_of_scope_reason": null}
    ]
   }
  ]

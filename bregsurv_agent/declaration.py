@@ -590,7 +590,12 @@ def complete(profile: Dict[str, Any], given: Dict[str, Optional[str]],
             missing.append("3")
 
     # ---- covariates: the second accepted default ------------------------
-    if not ans.get("covariates"):
+    if not ans.get("covariates") and str((sources or {}).get("covariates") or "").startswith("ask:"):
+        # the reading listed a predictor that is in neither the file nor the message
+        # (boundary._backed_roles_checked): the predictors are asked, never filled
+        # by the every-column rule below
+        missing.append("4")
+    elif not ans.get("covariates"):
         # 🔴 "every other column" used to mean every
         # NUMERIC column, so a covariate stored as text (sex F/M, arm A/B) was
         # left out of the fit with nothing said. It now enters the declaration

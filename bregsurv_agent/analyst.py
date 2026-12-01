@@ -46,7 +46,7 @@ MAX_REFINEMENTS = int(os.environ.get("BREGSURV_MAX_REFINEMENTS", "2") or 0)
 MAX_TRIES = 3                 # per decision: the first proposal, then two with the harness's problems
 PLAN_MAX_TOKENS = 1800        # the visible JSON; a thinking call gets its own allowance on top
 STEP_MAX_TOKENS = 1400
-MAX_CALLS = MAX_TRIES * (1 + MAX_REFINEMENTS)   # the loop can never make more model calls than this
+MAX_CALLS = MAX_TRIES * (2 + MAX_REFINEMENTS)   # the loop can never make more model calls than this (request, plan, refinements)
 
 PLAYBOOK_PATH = Path(__file__).resolve().parent / "knowledge" / "tl_playbook.md"
 
@@ -111,6 +111,7 @@ class Options:
     ties_allowed: Tuple[str, ...] = P.TIES   # set from the card: `exact` only where it can be computed
     penalise_target: bool = False       # set from the card: more covariates than events (plan.protected_core)
     wide: bool = False                  # p >= n: the unpenalized members are not in the set (pipeline.wide_design)
+    request: Optional[Dict[str, Any]] = None   # what the analyst fixed about the method (plan.clean_request)
 
     @property
     def all_keys(self) -> List[str]:
@@ -331,7 +332,8 @@ def _absent_evidence(ext: Dict[str, Any], words: str) -> List[str]:
     return out
 
 
-def render_task(declaration: Any, card: Dict[str, Any], opts: Options, words: str) -> str:
+def render_task(declaration: Any, card: Dict[str, Any], opts: Options, words: str,
+                fixed: Optional[Dict[str, Any]] = None, new_words: Optional[str] = None) -> str:
     """Everything the planner sees about the task, as text. Digits are allowed here: the planner
     reads numbers and writes settings, and nothing it writes reaches the report as a number."""
     f = card.get("facts") or {}
@@ -427,11 +429,20 @@ def render_task(declaration: Any, card: Dict[str, Any], opts: Options, words: st
                          "losses are never compared with the other rows'" if opts.intervals_open
                          else " the grouped-time likelihood on the declared intervals")}.get(row, ""))
         for k in keys:
-            L.append(f"  {k}: {member_label(k, opts.has_Q)}; cost {P.cost(k)}; grid {_grid_text(k)}")
+            L.append(f"  {k}: {member_label(k, opts.has_Q)}; cost {P.cost(k)}; grid {_grid_text(k)}"
+                     + ("" if P.within_request(k, opts.request) else "; OUTSIDE what the analyst fixed"))
+    core = P.protected_core(next(iter(opts.rows)), next(iter(opts.rows.values())), opts.penalise_target)
     L.append(f"budget: {opts.budget} units for the whole analysis, every fit counted, a refit of a "
-             f"member counted again. Always in the plan: "
-             + ", ".join(P.protected_core(next(iter(opts.rows)), next(iter(opts.rows.values())),
-                                         opts.penalise_target)) + ".")
+             f"member counted again." + (" Always in the plan: " + ", ".join(core) + "." if core else ""))
+    L.append("")
+    L.append("WHAT THE ANALYST FIXED ABOUT THE METHOD (read from their words and verified; binding)")
+    on_record = None if not fixed or fixed.get("lifted") else P.clean_request(fixed)
+    if on_record:
+        L.append(P.request_text(on_record)
+                 + (f' -- in their words: "{on_record["evidence"]}"' if on_record.get("evidence") else "")
+                 + ". Only the members listed above are inside it; the plan and the model chosen stay inside it.")
+    else:
+        L.append("nothing: every member listed above may be planned")
     L.append("")
     L.append("THE ANALYST'S WORDS")
     L.append(words.strip()[-3000:] if words and words.strip() else "(the analyst said nothing about the method)")
@@ -557,6 +568,26 @@ def _row_branch(opts: Options, row: str) -> Dict[str, Any]:
     return {"type": "object", "additionalProperties": False, "properties": props, "required": list(props)}
 
 
+REQUEST_MAX_TOKENS = 700
+_EV = {"anyOf": [{"type": "null"}, {"type": "string", "maxLength": 400}]}
+REQUEST_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "reasoning": {"type": "string", "maxLength": 800},
+        "change": {"type": "string", "enum": ["none", "set", "lift"]},
+        "penalty": {"anyOf": [{"type": "null"},
+                              {"type": "array", "minItems": 1, "maxItems": len(P.PENALTIES),
+                               "items": {"type": "string", "enum": list(P.PENALTIES)}}]},
+        "penalty_evidence": _EV,
+        "families": {"anyOf": [{"type": "null"},
+                               {"type": "array", "minItems": 1, "maxItems": len(P.FAMILIES),
+                                "items": {"type": "string", "enum": list(P.FAMILIES)}}]},
+        "families_evidence": _EV,
+        "lift_evidence": _EV},
+    "required": ["reasoning", "change", "penalty", "penalty_evidence", "families", "families_evidence",
+                 "lift_evidence"]}
+
+
 def plan_schema(opts: Options) -> Dict[str, Any]:
     """`reasoning` first; then `analysis`, one branch per admissible row; then the plan's reason."""
     return {"type": "object", "additionalProperties": False,
@@ -564,6 +595,141 @@ def plan_schema(opts: Options) -> Dict[str, Any]:
                            "analysis": {"anyOf": [_row_branch(opts, r) for r in opts.rows]},
                            "reason": {"type": "string", "maxLength": REASON_MAX}},
             "required": ["reasoning", "analysis", "reason"]}
+
+
+class RequestUnavailable(Exception):
+    """What the analyst fixed about the method leaves nothing that can be fitted here. Carries the
+    request and what is available, so the analyst is told both; nothing is fitted."""
+
+    def __init__(self, request: Dict[str, Any], available: List[str], change: str = "kept"):
+        self.request, self.available, self.change = request, available, change
+        super().__init__(f"nothing admissible is inside what the analyst fixed ({P.request_text(request)})")
+
+
+def resolve_request(raw: Any, fixed: Optional[Dict[str, Any]], words: str, new_words: Optional[str]
+                    ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, str]], str]:
+    """The request in force after this message: (request, problems, what happened).
+
+    `fixed` is the session's typed field: None when the analyst has fixed nothing, a request, or
+    {"lifted": True} once one was withdrawn. The reader may leave it (`none`), state something (`set`)
+    or withdraw it (`lift`); a change is accepted only on the analyst's own words, copied verbatim, one
+    quotation for the penalty and one for the way of borrowing. While nothing is on record the words may
+    come from any message; once the field holds something (a request or a withdrawal) a change must come
+    from the messages since the last analysis, so an earlier statement the analyst has since replaced
+    cannot return. A `set` changes the part it states and leaves the other part as it was on record;
+    a part stated without evidence is not taken and is reported as a problem."""
+    from .textmatch import phrase_in
+    in_force = None if not fixed or fixed.get("lifted") else P.clean_request(fixed)
+    r = raw if isinstance(raw, dict) else {}
+    change = str(r.get("change") or "none")
+    source = (new_words if fixed else words) or ""
+
+    def quoted(ev: Any) -> str:
+        ev = " ".join(str(ev or "").split())
+        return ev if len(ev.split()) >= 2 and phrase_in(source, ev) else ""
+
+    where = " in their latest message" if fixed else ""
+    if change == "none":
+        return in_force, [], "kept"
+    if change == "lift":
+        if in_force is None:
+            return None, [], "kept"
+        if not quoted(r.get("lift_evidence") or r.get("evidence")):
+            return in_force, [{"code": "request_change_without_evidence",
+                               "message": "the restriction the analyst fixed stays in force unless their latest "
+                                          "message withdraws it; copy those words into lift_evidence, or set "
+                                          "change to none"}], "refused"
+        return None, [], "lifted"
+    problems: List[Dict[str, str]] = []
+    new: Dict[str, Any] = {"penalty": (in_force or {}).get("penalty"), "families": (in_force or {}).get("families")}
+    quotes: List[str] = []
+    for part, allowed in (("penalty", P.PENALTIES), ("families", P.FAMILIES)):
+        val = [x for x in allowed if x in (r.get(part) or [])]
+        if not val:
+            continue
+        ev = quoted(r.get(part + "_evidence") or r.get("evidence"))
+        if not ev:
+            problems.append({"code": "request_without_evidence",
+                             "message": f"a restriction on the {'penalty' if part == 'penalty' else 'way of borrowing'}"
+                                        f" is taken only from the analyst's own words{where}; copy the words "
+                                        f"that state it into {part}_evidence, or set {part} to null"})
+            continue
+        new[part] = None if len(val) == len(allowed) else val       # every value allowed = not fixed
+        quotes.append(ev)
+    proposed = P.clean_request(new)
+    if proposed is None:
+        if in_force is not None and not problems and quotes:
+            return None, [], "lifted"                                # the analyst opened every part again
+        return in_force, problems, ("refused" if problems else "kept")
+    same = (in_force is not None and proposed.get("penalty") == in_force.get("penalty")
+            and proposed.get("families") == in_force.get("families"))
+    if same:
+        return in_force, problems, ("refused" if problems else "kept")
+    kept = [in_force["evidence"]] if in_force and in_force.get("evidence") else []
+    ev_all = " ... ".join(dict.fromkeys(kept + quotes))
+    if ev_all:
+        proposed["evidence"] = ev_all[:600]
+    return proposed, problems, "set"
+
+
+def render_request_task(words: str, fixed: Optional[Dict[str, Any]], new_words: Optional[str]) -> str:
+    """What the request reader sees: what is on record, and the analyst's words."""
+    on_record = None if not fixed or fixed.get("lifted") else P.clean_request(fixed)
+    L = ["WHAT THE ANALYST FIXED ABOUT THE METHOD (on record)"]
+    if on_record:
+        L.append(P.request_text(on_record)
+                 + (f' -- in their words: "{on_record["evidence"]}"' if on_record.get("evidence") else ""))
+    elif fixed and fixed.get("lifted"):
+        L.append("nothing now: the analyst withdrew an earlier restriction")
+    else:
+        L.append("nothing so far")
+    L.append("")
+    if fixed:
+        L.append("THE ANALYST'S MESSAGES SINCE THE LAST ANALYSIS (a change is read from these only)")
+        L.append((new_words or "").strip()[-3000:] or "(none)")
+    else:
+        L.append("THE ANALYST'S MESSAGES")
+        L.append((words or "").strip()[-3000:] or "(none)")
+    return "\n".join(L)
+
+
+def read_request(propose: Callable[[str, str, Dict[str, Any], str, int], Dict[str, Any]], words: str,
+                 fixed: Optional[Dict[str, Any]], new_words: Optional[str], read: bool = True
+                 ) -> Tuple[Optional[Dict[str, Any]], str, List[Dict[str, Any]], int]:
+    """What the analyst fixed about the method, read before the plan is made: (request in force, what
+    happened, the steps, model calls). One constrained call proposes; `resolve_request` checks every
+    quotation against the analyst's words; a refused proposal is returned with its reasons, at most
+    MAX_TRIES times, and what was verified in the last one stands. Without new words from the analyst
+    there is nothing to read and the field stays as it was; so it does when `read` is false (the caller
+    found no message about the method since the last analysis)."""
+    in_force = None if not fixed or fixed.get("lifted") else P.clean_request(fixed)
+    source = (new_words if fixed else words) or ""
+    if not read or not source.strip():
+        return in_force, "kept", [], 0
+    task = render_request_task(words, fixed, new_words)
+    steps: List[Dict[str, Any]] = []
+    problems: List[Dict[str, str]] = []
+    req, change, n = in_force, "kept", 0
+    for attempt in range(1, MAX_TRIES + 1):
+        user = "\n\n".join(x for x in (task, render_problems(problems)) if x)
+        n += 1
+        try:
+            raw = propose("method_request", user, REQUEST_SCHEMA, "method_request", REQUEST_MAX_TOKENS)
+        except Exception as exc:
+            problems = [{"code": "no_answer", "message": f"{type(exc).__name__}: {str(exc)[:300]}"}]
+            steps.append({"step": "request", "attempt": attempt, "accepted": False, "problems": problems})
+            continue
+        req, problems, change = resolve_request(raw, fixed, words, new_words)
+        steps.append({"step": "request", "attempt": attempt, "accepted": not problems,
+                      "proposed": {k: raw.get(k) for k in ("change", "penalty", "penalty_evidence", "families",
+                                                           "families_evidence", "lift_evidence")},
+                      "problems": problems, "request": req, "change": change,
+                      "reasoning": str(raw.get("reasoning") or "")[:800]})
+        if not problems:
+            break
+    if change == "refused":
+        change = "kept"
+    return req, change, steps, n
 
 
 def next_step_schema(opts: Options, row: Optional[str] = None) -> Dict[str, Any]:
@@ -608,6 +774,8 @@ class LoopResult:
     fallback: Optional[str] = None
     situations: List[str] = field(default_factory=list)
     n_calls: int = 0
+    request: Optional[Dict[str, Any]] = None     # what the analyst fixed about the method, in force
+    request_change: str = "kept"                 # kept | set | lifted
 
 
 def _validate(raw_plan: Dict[str, Any], opts: Options, budget: int, words: Optional[str] = None):
@@ -615,28 +783,46 @@ def _validate(raw_plan: Dict[str, Any], opts: Options, budget: int, words: Optio
                       has_baseline=opts.has_baseline, covariates=opts.covariates,
                       covered=opts.covered, budget=budget, intervals_open=opts.intervals_open,
                       ties_allowed=opts.ties_allowed, mask_evidence_text=words,
-                      penalise_target=opts.penalise_target, wide=opts.wide)
+                      penalise_target=opts.penalise_target, wide=opts.wide,
+                      request=opts.request)
 
 
 def run_loop(propose: Callable[[str, str, Dict[str, Any], str, int], Dict[str, Any]],
              fit: Callable[[Dict[str, Any], Optional[Dict[str, Any]]], Dict[str, Any]],
              *, declaration: Any, card: Dict[str, Any], opts: Options, words: str,
              max_refinements: int = MAX_REFINEMENTS,
-             check_intervals: Optional[Callable[[Dict[str, Any]], List[Dict[str, str]]]] = None
-             ) -> LoopResult:
+             check_intervals: Optional[Callable[[Dict[str, Any]], List[Dict[str, str]]]] = None,
+             fixed: Optional[Dict[str, Any]] = None, new_words: Optional[str] = None,
+             read_change: bool = True) -> LoopResult:
     """The loop. `propose(policy_name, user_text, schema, call_name, max_tokens)` makes one
     constrained model call and returns the parsed object (raising on a failed call); `fit(plan,
     reuse)` fits a plan and returns run_candidates.R's result. Both are injected so the loop is
     tested with a scripted planner and a real or fake fitter. `check_intervals(plan)` runs the gate on
     the declaration amended with a planned discrete grid and returns its refusals as problems; a plan
-    that chooses discrete intervals is refused without it."""
+    that chooses discrete intervals is refused without it.
+
+    `fixed` is the session's field for what the analyst fixed about the method (None, a request, or
+    {"lifted": True}) and `new_words` the analyst's messages since the last analysis. The request is
+    read and verified first (`read_request`), before anything is planned, and from then on it is
+    binding: only members inside it are admissible for the plan, the protected core, the fallback and
+    every refinement, so nothing outside it is fitted or selected. Raises RequestUnavailable when
+    nothing admissible is inside the request in force."""
     from . import policy
     opts = dataclasses.replace(opts, ties_allowed=ties_allowed(card),
                                penalise_target=penalise_target(card))
     steps: List[Dict[str, Any]] = []
+    # ---- what the analyst fixed about the method: read and verified before anything is planned
+    req, request_change, req_steps, n_calls = read_request(propose, words, fixed, new_words, read=read_change)
+    steps += req_steps
+    opts = dataclasses.replace(opts, request=req)
+    if req is not None:
+        inside = {r: [k for k in ks if P.within_request(k, req)] for r, ks in opts.rows.items()}
+        if not any(inside.values()):
+            # nothing here is inside what the analyst fixed: the analyst is told, nothing is fitted
+            raise RequestUnavailable(req, opts.all_keys, request_change)
+        opts = dataclasses.replace(opts, rows={r: ks for r, ks in inside.items() if ks})
     sit = situations(card, opts)
-    task = render_task(declaration, card, opts, words)
-    n_calls = 0
+    task = render_task(declaration, card, opts, words, fixed=req, new_words=None)
 
     # ---- the plan
     problems: List[Dict[str, str]] = []
@@ -676,7 +862,8 @@ def run_loop(propose: Callable[[str, str, Dict[str, Any], str, int], Dict[str, A
         problems = pr
     if plan_ok is None:
         row = next(iter(opts.rows))
-        plan_ok = P.default_plan(row, opts.design, opts.external_form, opts.has_baseline, opts.wide)
+        plan_ok = P.default_plan(row, opts.design, opts.external_form, opts.has_baseline, opts.wide,
+                                 request=opts.request)
         dok, dpr, dc = _validate(plan_ok, opts, 10 ** 6)
         plan_ok = dok or plan_ok
         fallback = (f"the planner's proposal was refused {MAX_TRIES} times; the fixed default plan "
@@ -691,7 +878,8 @@ def run_loop(propose: Callable[[str, str, Dict[str, Any], str, int], Dict[str, A
         if fallback is not None:
             raise
         row = plan_ok.get("row") or next(iter(opts.rows))
-        dflt = P.default_plan(row, opts.design, opts.external_form, opts.has_baseline, opts.wide)
+        dflt = P.default_plan(row, opts.design, opts.external_form, opts.has_baseline, opts.wide,
+                                 request=opts.request)
         fallback = (f"the planned members could not be fitted ({type(exc).__name__}: "
                     f"{str(exc)[:200]}); the fixed default plan of the '{row}' row was fitted")
         plan_ok = _validate(dflt, opts, 10 ** 6)[0] or dflt
@@ -790,7 +978,7 @@ def run_loop(propose: Callable[[str, str, Dict[str, Any], str, int], Dict[str, A
             break
     reuse = {"rows": [r for r in rows if r.get("key") != "external"], "partition": partition}
     return LoopResult(plan=cur, reuse=reuse, steps=steps, fallback=fallback, situations=sit,
-                      n_calls=n_calls)
+                      n_calls=n_calls, request=opts.request, request_change=request_change)
 
 
 def model_proposer(client, model: str) -> Callable[..., Dict[str, Any]]:

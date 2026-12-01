@@ -59,6 +59,8 @@ class Act(str, Enum):
     VERIFY = "verify"
     RUN_CORE = "run_core"
     SELECT_EXTERNAL = "select_external"        # M2: make a loaded release the active one
+    SET_METHOD = "set_method"                  # the analyst fixes, changes or withdraws a requirement on the method: run again under it
+    READ_METHOD_REQUEST = "read_method_request"  # what the analyst fixed about the method, read before the plan
     COMPARE_RUNS = "compare_runs"              # M2: the harness compares the two latest runs
     DRAW_KM = "draw_km"                        # V4: the Kaplan-Meier curve the analyst asked to see
 
@@ -117,6 +119,12 @@ SPECS: Dict[Act, ActionSpec] = {a.act: a for a in (
                "well formed, the cost within the budget; a refused plan goes back with the "
                "problems by name, and after three refusals the fixed default plan is fitted",
                (Phase.VERIFIED,)),
+    ActionSpec(Act.READ_METHOD_REQUEST, "model:method_request",
+               "analyst.resolve_request: a penalty or a way of borrowing is taken only with the analyst's own "
+               "words, quoted and found in their messages (the messages since the last analysis once "
+               "something is on record); a refused reading goes back with the problems named, at most "
+               "three calls, and what was verified stands; the result is a typed field of the session, "
+               "binding on the plan, the fallback and every refinement", (Phase.VERIFIED,)),
     ActionSpec(Act.REFINE_ANALYSIS, "model:next_step",
                "the same checks on the plan with the refinement merged in, the same row, a "
                "change to something already fitted, and the units of the changed members "
@@ -138,6 +146,9 @@ SPECS: Dict[Act, ActionSpec] = {a.act: a for a in (
                "three calls; then the figure stays as it was. Only figures already drawn", _LOADED),
     ActionSpec(Act.SELECT_EXTERNAL, "harness",
                "the name must be one of the loaded releases (an enum in M1's schema)", _LOADED),
+    ActionSpec(Act.SET_METHOD, "harness",
+               "the current declaration is run again; what the requirement is, is read and verified "
+               "where the analysis is planned (read_method_request)", _LOADED),
     ActionSpec(Act.COMPARE_RUNS, "harness",
                "computed from the two latest fitted objects; every number the harness's", _LOADED),
     ActionSpec(Act.DRAW_KM, "harness",
@@ -168,6 +179,19 @@ SPECS: Dict[Act, ActionSpec] = {a.act: a for a in (
 MODEL_CALLS_PER_TURN = 5
 
 
+def asked_last_turn(session: Any, route: str) -> bool:
+    """Whether the turn before this one logged the action `route` (a question the harness put to
+    the analyst, whose answer this turn's message is)."""
+    turn, asked = 0, -1
+    for a in getattr(session, "actions", None) or []:
+        if isinstance(a, dict):
+            if a.get("message"):
+                turn = int(a.get("turn") or 0)
+            elif a.get("route") == route:
+                asked = turn
+    return asked >= 1 and asked == turn - 1
+
+
 def plan(session: Any, intents: Sequence[Any]) -> List[Act]:
     """The acts of this turn, in order, from the phase and the typed intents.
 
@@ -188,6 +212,8 @@ def plan(session: Any, intents: Sequence[Any]) -> List[Act]:
                 acts.append(Act.PROPOSE_ROLES)
         elif k == "select_external":
             acts.append(Act.SELECT_EXTERNAL)
+        elif k == "set_method":
+            acts.append(Act.SET_METHOD)
         elif k == "compare_runs":
             acts.append(Act.COMPARE_RUNS)
         elif k == "evaluate_by_splits":
@@ -218,15 +244,17 @@ def plan(session: Any, intents: Sequence[Any]) -> List[Act]:
     if Act.RESTYLE_FIGURE in acts:
         # a change to a figure's look applies to the figures this turn draws, if it draws any: last
         acts = [a for a in acts if a is not Act.RESTYLE_FIGURE] + [Act.RESTYLE_FIGURE]
-    if Act.PROPOSE_ROLES in acts or (Act.SELECT_EXTERNAL in acts and (
+    if Act.PROPOSE_ROLES in acts or ((Act.SELECT_EXTERNAL in acts or Act.SET_METHOD in acts) and (
             getattr(session, "declaration", None) is not None
             or getattr(session, "pending", None))):
-        # a selection re-runs the current declaration on the newly active release
+        # a selection re-runs the current declaration on the newly active release, and a requirement
+        # on the method re-runs it under that requirement
         tail = [a for a in (Act.COMPARE_RUNS, Act.EVALUATE_BY_SPLITS, Act.RESTYLE_FIGURE)
                 if a in acts]
         pos = acts.index(tail[0]) if tail else len(acts)
         acts.insert(pos, Act.COMPLETE)
-    elif "other" in kinds:
+    elif "other" in kinds or acts == [Act.SET_METHOD]:
+        # (a requirement on the method with nothing declared yet has no analysis to run again)
         acts.append(Act.ASK)
     return acts
 

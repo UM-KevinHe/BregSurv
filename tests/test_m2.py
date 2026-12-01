@@ -368,18 +368,17 @@ def main() -> int:
     hf, _, sf, cf, *_ = app.submit_answer(msg_e, h0, s0, "http://localhost:1/v1", "fake", "",
                                           write_prose=False, tz_known=True)
     text_f = "\n".join(t for _, t in hf if t)
-    check(cf is not None and len(sf.results) == 1 and sf.declaration is not None
-          and sf.declaration.covariates == ["age", "bmi", "egfr"],
-          "the run happened through the fallback acts", text_f[-200:].replace("\n", " | "))
-    check("treating it as one analysis" in text_f and "could not turn that into steps" not in text_f,
-          "the analyst is told the plan was replaced, not dead-ended")
+    check(cf is None and len(sf.results) == 0,
+          "an empty plan runs nothing: the turn is not rebuilt from the other intents", text_f[-200:].replace("\n", " | "))
+    check("could not turn that into steps" in text_f and "treating it as one analysis" not in text_f,
+          "the analyst is told the steps could not be laid out, and asked")
     fb = [a for a in sf.actions if a.get("route") == "plan_steps_fallback"]
-    check(bool(fb) and "propose_roles" in fb[-1].get("acts", []), "the fallback is logged with its acts")
+    check(not fb, "no fallback is logged")
     tc = [a for a in sf.actions if a.get("route") == "turn_calls"]
     check(tc and tc[-1]["model_calls"] <= tc[-1]["budget"], "still inside the per-turn budget",
           str(tc[-1]) if tc else "no turn_calls record")
 
-    hdr("G. a plan that only selects a file, for a message that declares roles, runs")
+    hdr("G. a plan that only selects a file selects it; the harness adds no run step of its own")
     # Qwen2.5 has been seen to type `multi_step` + `declare_roles` in M1, the plan was
     # "select_external" and nothing else, and the turn ended with a selection and no fit
     h0, s0, *_ = app.start_session()
@@ -401,13 +400,12 @@ def main() -> int:
     hg, _, sg, cg, *_ = app.submit_answer(msg_e, h0, s0, "http://localhost:1/v1", "fake", "",
                                           write_prose=False, tz_known=True)
     text_g = "\n".join(t for _, t in hg if t)
-    check(cg is not None and len(sg.results) == 1 and sg.declaration is not None
-          and sg.declaration.covariates == ["age", "bmi", "egfr"],
-          "the run the message asks for follows the selection", text_g[-200:].replace("\n", " | "))
+    check(len(sg.results) == 0 and sg.external_name == ext_name,
+          "the file is selected and nothing is fitted", text_g[-200:].replace("\n", " | "))
     pl = [a for a in sg.actions if a.get("route") == "plan_steps"]
-    check(pl and [st["act"] for st in pl[-1]["accepted"]] == ["select_external", "run"]
-          and pl[-1]["accepted"][-1].get("added_by", "").startswith("harness"),
-          "the accepted plan records the run as added by the harness", str(pl[-1]["accepted"]) if pl else "")
+    check(pl and [st["act"] for st in pl[-1]["accepted"]] == ["select_external"]
+          and not any(st.get("added_by") for st in pl[-1]["accepted"]),
+          "the accepted plan is the model's plan, with no step added", str(pl[-1]["accepted"]) if pl else "")
     shutil.rmtree(work, ignore_errors=True)
 
     hdr(f"RESULT: {passed}/{passed + failed} passed")

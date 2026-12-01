@@ -275,7 +275,7 @@ def block_a():
     check("trace.json" in rp and "Of the **10** admissible methods, **3** were fitted" in rp,
           "the report says where they are kept and what was fitted")
 
-    hdr("A5. M2: step evidence split by a loaded file name (ported from the dev copy)")
+    hdr("A5. M2: step evidence must be a span of the message (a phrase put together from a file name and pieces is not)")
     msg = ("Run the analysis once with each of them, kp_release_KP.json and kp_release_US.json, "
            "and then compare the two runs.")
     exts = ["kp_release_KP.json", "kp_release_US.json"]
@@ -283,8 +283,8 @@ def block_a():
         {"act": "select_external", "external": "kp_release_KP.json",
          "evidence": "once with kp_release_KP.json"},
         {"act": "run", "external": None, "evidence": "Run the analysis"}]}, exts, 0)
-    check(len(ok) >= 2 and ok[0]["act"] == "select_external",
-          "'once with kp_release_KP.json' is accepted", str(ok))
+    check(ok == [],
+          "'once with kp_release_KP.json', which the message does not contain, cuts the plan", str(ok))
     bad = B.validate_steps(msg, {"steps": [
         {"act": "select_external", "external": "kp_release_KP.json",
          "evidence": "use the Kaiser file first with kp_release_KP.json"},

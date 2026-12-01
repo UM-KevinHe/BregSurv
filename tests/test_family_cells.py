@@ -579,16 +579,24 @@ def main() -> int:
         h2, _, s2, cand2, *_ = APP.submit_answer(
             "0) set_id\n2) case\n3) 1\n4) age, bmi, egfr, donor_age\n6) yes", h, s, "", "", "")
         text2 = "\n".join(t for _, t in h2 if t)
-        check(cand2 is not None and s2.get("result") is not None
-              and "individual" in s2["result"].candidates["facts"]["external_form"],
-              "under the matched declaration the table is used, not refused",
-              (s2["result"].candidates["facts"]["external_form"] if s2.get("result")
-               else h2[-1][1][:160]))
-        check(s2.external.individual_data["time_column"] is None
-              and any("stays a covariate" in n for n in s2.external.notes),
-              "the model's time column is set aside and the card says so")
-        check(any(a.get("route") == "external_time_set_aside" for a in s2.actions),
-              "the rule is on the record as an action")
+        check(cand2 is None and "does not line up with your declaration" in h2[-1][1]
+              and "follow-up time column is 'age'" in h2[-1][1],
+              "a reading that names a follow-up time under a matched declaration is refused by name, not set aside",
+              h2[-1][1][:160])
+        check(s2.external.individual_data["time_column"] == "age"
+              and not any(a.get("route") == "external_time_set_aside" for a in s2.actions),
+              "the reading stays as the model gave it; no rule changes it")
+        # the same table read with no follow-up time (what a reading under the matched
+        # declaration gives) is used
+        o_ok = X.canonicalise(tabs, [dict(asg[0], time_column=None)],
+                              {"file": "external_cohort.csv", "path": ext_csv, "format": "csv", "n_tables": 1},
+                              matched_design=True)
+        h2b, _, s2b, cand2b, *_ = APP.submit_answer(
+            "0) set_id\n2) case\n3) 1\n4) age, bmi, egfr, donor_age\n6) yes", h, s.restart().with_external(o_ok), "", "", "")
+        check(cand2b is not None and s2b.get("result") is not None
+              and "individual" in s2b["result"].candidates["facts"]["external_form"],
+              "read without a follow-up time, the matched sample is used",
+              (s2b["result"].candidates["facts"]["external_form"] if s2b.get("result") else h2b[-1][1][:160]))
         # the table without the set column is refused BY NAME
         tabs3 = X.read_tables(ext_noset)
         o3 = X.canonicalise(tabs3, [dict(asg[0], table=tabs3[0].name)],
@@ -671,15 +679,14 @@ def main() -> int:
         hg2, _, sg2, cg2, *_ = APP.submit_answer(msg_g, hg, sg, "http://localhost:1/v1", "fake",
                                                  "", write_prose=False, tz_known=True)
         textg = "\n".join(t for _, t in hg2 if t)
-        check(cg2 is not None and sg2.get("result") is not None
-              and sg2["result"].candidates["facts"]["external_form"] == "none",
-              "the declared analysis runs on the cohort alone",
+        check(cg2 is None and sg2.get("result") is None,
+              "with the selected file refused, the turn does not decide to run on the cohort alone",
               (sg2["result"].candidates["facts"]["external_form"] if sg2.get("result")
                else hg2[-1][1][:200]))
-        check("could not be used" in textg and "nothing is borrowed" in textg,
-              "the reply restates the refusal and that nothing is borrowed")
-        check(any(a.get("route") == "refused_external_selected" for a in sg2.actions),
-              "the decision is on the record as an action")
+        check("No external file is loaded" in textg and "on your cohort alone" in textg,
+              "the analyst is told nothing is loaded and how to ask for the cohort alone")
+        check(not any(a.get("route") == "refused_external_selected" for a in sg2.actions),
+              "no rule is on the record as having run it")
         # the same selection with NO analysis in the message still waits
         hg3, _, sg3, cg3, *_ = APP.submit_answer("Use external_scores.csv if it helps.", hg, sg,
                                                  "http://localhost:1/v1", "fake", "",

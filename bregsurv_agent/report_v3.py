@@ -536,13 +536,22 @@ def render_plan(plan: Dict[str, Any], steps: Optional[List[Dict[str, Any]]], n_a
         out.append(f"The planner's proposals were not accepted, so the fixed default plan was "
                    f"fitted: {fb}.")
     else:
+        req0 = _P.clean_request(plan.get("request"))
+        always = ("that every method fitted is of the kind you fixed" if req0 else
+                  "that your data alone and the external model unchanged are always included")
         out.append(f"Of the **{n_admissible}** admissible methods, **{len(members)}** were fitted, on "
                    f"{row_text}. The language model planned which, and with what settings, from "
                    f"the diagnostics of your data; the harness checked every decision -- that each "
-                   f"method is admissible here, that your data alone and the external model "
-                   f"unchanged are always included, and that the plan stays within a fixed "
+                   f"method is admissible here, {always}, and that the plan stays within a fixed "
                    f"computing budget -- and cross-validation chose among what was fitted.")
     out.append("")
+    req = _P.clean_request(plan.get("request"))
+    if req:
+        # what the analyst fixed about the method, in their own words: binding on what was fitted
+        out.append(f"You fixed the method: **{_P.request_text(req)}**"
+                   + (f" (you wrote: \"{req['evidence']}\")" if req.get("evidence") else "")
+                   + ". Only methods of that kind were fitted, and the model was chosen among them.")
+        out.append("")
     # 🔴 the planner's own words
     # used to be printed here, and a reader takes what a report prints as a finding --
     # "optimal", "has the lowest cross-validated loss" (it had not), "ensuring
